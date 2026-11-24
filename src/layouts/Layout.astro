@@ -6,9 +6,11 @@ import { markdownToHtml } from "../lib/markdown";
 type Props = {
   title?: string;
   eyebrow?: string;
+  shellClass?: string;
+  brandIcon?: string;
 };
 
-const { title = "NKUStudy", eyebrow } = Astro.props;
+const { title = "NKUStudy", eyebrow, shellClass, brandIcon } = Astro.props;
 const footerConfig = readBuildData("footer.json");
 const nav = [
   { href: "/", label: "首页", icon: "home" },
@@ -65,11 +67,15 @@ const footer = {
     </script>
   </head>
   <body>
-    <div class="app-shell" id="app-shell">
+    <div class:list={["app-shell", shellClass]} id="app-shell">
       <aside class="sidebar">
         <div class="brand-row">
           <a class="brand" href="/">
-            <span class="brand-mark" aria-hidden="true" set:html={icons.book} />
+            {brandIcon ? (
+              <span class="brand-mark brand-mark-image" aria-hidden="true">
+                <img src={brandIcon} alt="" width="38" height="38" />
+              </span>
+            ) : <span class="brand-mark" aria-hidden="true" set:html={icons.book} />}
             <span class="brand-text">
               <strong>NKUStudy</strong>
               <small>Course Resources</small>

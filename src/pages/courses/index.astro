@@ -1,72 +1,102 @@
 ---
 import Layout from "../../layouts/Layout.astro";
-import { courses, countFiles, coursePath, manifest } from "../../lib/resources";
+import CatalogCard from "./_CatalogCard.astro";
+import brandMark from "../../assets/nkustudy-mark.png";
+import { courses, manifest, type Course } from "../../lib/resources";
 
 const blockedTag = "无固定年级";
-const visibleTag = (tag) => tag && tag !== blockedTag;
 const globalHiddenTags = new Set(manifest.hiddenMetaTags ?? []);
-const courseHiddenTags = (course) => new Set([...(course.hiddenMetaTags ?? []), ...globalHiddenTags]);
-const uniqueTags = (tags) => Array.from(new Set(tags.filter(Boolean)));
-const visibleCourseTags = (course) => uniqueTags([course.term, course.group, course.assessment, ...(course.tags ?? [])])
-  .filter((tag) => visibleTag(tag) && !courseHiddenTags(course).has(tag));
+const visibleCourseTags = (course: Course) => {
+  const hiddenTags = new Set([...(course.hiddenMetaTags ?? []), ...globalHiddenTags]);
+  const tags = new Set([course.term, course.group, course.assessment, ...(course.tags ?? [])]);
+  return [...tags].filter((tag): tag is string => Boolean(tag && tag !== blockedTag && !hiddenTags.has(tag)));
+};
 const filterTags = Array.from(new Set(courses.flatMap((course) => visibleCourseTags(course))));
+const terms = new Set(courses.map((course) => course.term));
+const courseTypes = new Set(courses.map((course) => course.group));
+const assessments = new Set(courses.map((course) => course.assessment));
+const filterGroups = [
+  { id: "category", label: "课程类别", title: "课程类别", tags: filterTags.filter((tag) => !terms.has(tag) && courseTypes.has(tag)) },
+  { id: "tags", label: "课程标签", title: "课程标签", tags: filterTags.filter((tag) => !terms.has(tag) && !courseTypes.has(tag) && !assessments.has(tag)) },
+  { id: "term", label: "全部学期", title: "学期", tags: filterTags.filter((tag) => terms.has(tag)) },
+  { id: "assessment", label: "全部考核", title: "考核方式", tags: filterTags.filter((tag) => !terms.has(tag) && !courseTypes.has(tag) && assessments.has(tag)) },
+];
 
 const coursesByTerm = courses.reduce((map, course) => {
   const term = course.term || "未设置学期";
-  if (!map.has(term)) map.set(term, new Map());
-  const groupMap = map.get(term);
-  if (!groupMap.has(course.group)) groupMap.set(course.group, []);
-  groupMap.get(course.group).push(course);
+  const groupMap = map.get(term) ?? new Map<string, Course[]>();
+  const termCourses = groupMap.get(course.group) ?? [];
+  termCourses.push(course);
+  groupMap.set(course.group, termCourses);
+  map.set(term, groupMap);
   return map;
-}, new Map());
+}, new Map<string, Map<string, Course[]>>());
 
-const cardSearch = (course) => course.title;
-const cardTags = (course) => visibleCourseTags(course).join("|");
-const summaryText = (value) => String(value ?? "")
-  .replace(/```[\s\S]*?```/g, " ")
-  .replace(/`([^`]+)`/g, "$1")
-  .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-  .replace(/[#>*_~`-]+/g, " ")
-  .replace(/\s+/g, " ")
-  .trim() || "待补充课程简介。";
 ---
 
-<Layout title="课程" eyebrow="资源索引">
-  <section class="content">
-    <div class="card">
-      <div class="filter-row">
-        <input class="searchbar" id="course-search" type="search" placeholder="搜索课程、学期、分类、标签" autocomplete="off" />
-        <button class="button secondary" id="tree-toggle" type="button" aria-pressed="false">层级结构</button>
-        <div class="segmented" aria-label="标签筛选模式">
-          <button class="active" data-filter-mode="multi" type="button">多选</button>
-          <button data-filter-mode="single" type="button">单选</button>
-        </div>
+<Layout title="课程" eyebrow="资源索引" shellClass="course-catalog-shell" brandIcon={brandMark.src}>
+  <section class="content course-catalog">
+    <div class="catalog-search" role="search" aria-label="课程搜索">
+      <label class="catalog-search-field">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>
+        <input id="course-search" type="search" aria-label="搜索课程名称" placeholder="搜索课程名称" autocomplete="off" />
+      </label>
+
+      <div class="catalog-filter-controls" role="group" aria-label="课程筛选">
+        {filterGroups.map(({ id, label, title, tags }) => (
+          <button class="catalog-filter-toggle" type="button" data-filter-group={id} data-label={label} data-filter-title={title} aria-expanded="false" aria-controls="tag-filter" disabled={!tags.length}>
+            <span data-filter-label>{label}</span>
+            <svg class="catalog-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+          </button>
+        ))}
       </div>
-      <div class="tag-filter" id="tag-filter" aria-label="可用分类">
-        {filterTags.map((tag) => <button class="tag" type="button" data-tag={tag}>{tag}</button>)}
+
+      <div class="catalog-filters" id="tag-filter" hidden>
+        <div class="catalog-filter-settings">
+          <div class="catalog-switch" role="group" aria-label="筛选模式">
+            <button data-filter-mode="multi" type="button" aria-pressed="true">多选</button>
+            <button data-filter-mode="single" type="button" aria-pressed="false">单选</button>
+          </div>
+          <button class="catalog-text-button" id="course-close-filter" type="button">完成</button>
+        </div>
+        {filterGroups.map(({ id, title, tags }) => tags.length > 0 && (
+          <div class="catalog-tags" role="group" aria-label={title} data-filter-options={id} hidden>
+            {tags.map((tag) => <button class="catalog-tag" type="button" data-tag={tag} aria-pressed="false">{tag}</button>)}
+          </div>
+        ))}
+      </div>
+
+      <div class="catalog-selection" id="course-selection" role="group" aria-label="已选标签" hidden>
+        <div class="catalog-tags">
+          {filterTags.map((tag) => (
+            <button class="catalog-tag catalog-remove-tag" type="button" data-remove-tag={tag} aria-label={`移除标签 ${tag}`} hidden>
+              {tag}
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg>
+            </button>
+          ))}
+        </div>
+        <button class="catalog-text-button" id="course-clear-tags" type="button">清除筛选</button>
       </div>
     </div>
 
-    <div class="course-list" id="course-list" style="margin-top: 18px;">
+    <div class="catalog-results-bar">
+      <div class="catalog-results-heading">
+        <h2>课程资料</h2>
+        <p id="course-result-count" role="status">{courses.length} 门课程</p>
+      </div>
+      <div class="catalog-switch" role="group" aria-label="课程结果视图">
+        <button data-course-view="list" type="button" aria-pressed="true" aria-controls="course-list">列表</button>
+        <button data-course-view="tree" type="button" aria-pressed="false" aria-controls="course-tree-list">层级</button>
+      </div>
+    </div>
+
+    <div class="course-list" id="course-list">
       {courses.map((course) => (
-        <a
-          class="course-card"
-          href={coursePath(course)}
-          data-search={cardSearch(course)}
-          data-tags={cardTags(course)}
-        >
-          <div class="course-meta">
-            {visibleCourseTags(course).map((tag) => <span class="pill">{tag}</span>)}
-            <span class="pill">更新 {course.updated}</span>
-            <span class="pill">{countFiles(course)} 个文件</span>
-          </div>
-          <h2>{course.title}</h2>
-          <p class="course-summary">{summaryText(course.summary)}</p>
-        </a>
+        <CatalogCard course={course} tags={visibleCourseTags(course)} />
       ))}
     </div>
 
-    <div class="course-tree-list" id="course-tree-list" hidden style="margin-top: 18px;">
+    <div class="course-tree-list" id="course-tree-list" hidden>
       {Array.from(coursesByTerm).map(([term, groupMap]) => (
         <details class="resource-section course-tree-term" open>
           <summary>{term}</summary>
@@ -76,20 +106,7 @@ const summaryText = (value) => String(value ?? "")
                 <summary>{group} <span class="muted">({termCourses.length})</span></summary>
                 <div class="course-list">
                   {termCourses.map((course) => (
-                    <a
-                      class="course-card"
-                      href={coursePath(course)}
-                      data-search={cardSearch(course)}
-                      data-tags={cardTags(course)}
-                    >
-                      <div class="course-meta">
-                        {visibleCourseTags(course).map((tag) => <span class="pill">{tag}</span>)}
-                        <span class="pill">更新 {course.updated}</span>
-                        <span class="pill">{countFiles(course)} 个文件</span>
-                      </div>
-                      <h2>{course.title}</h2>
-                      <p class="course-summary">{summaryText(course.summary)}</p>
-                    </a>
+                    <CatalogCard course={course} tags={visibleCourseTags(course)} />
                   ))}
                 </div>
               </details>
@@ -100,25 +117,38 @@ const summaryText = (value) => String(value ?? "")
     </div>
 
     <div class="pagination" id="course-pagination" hidden></div>
-    <p class="empty" id="empty-state" hidden>没有找到匹配课程。</p>
+    <div class="empty catalog-empty" id="empty-state" hidden>
+      <p>没有找到匹配课程。</p>
+      <button class="catalog-text-button" id="course-reset-search" type="button">清除搜索和筛选</button>
+    </div>
   </section>
 
   <script>
     const pageSize = 10;
-    const input = document.querySelector("#course-search");
-    const listView = document.querySelector("#course-list");
-    const treeView = document.querySelector("#course-tree-list");
-    const treeToggle = document.querySelector("#tree-toggle");
-    const tagButtons = Array.from(document.querySelectorAll("#tag-filter [data-tag]"));
-    const modeButtons = Array.from(document.querySelectorAll("[data-filter-mode]"));
-    const listCards = Array.from(listView.querySelectorAll(".course-card"));
-    const treeCards = Array.from(treeView.querySelectorAll(".course-card"));
-    const empty = document.querySelector("#empty-state");
-    const pagination = document.querySelector("#course-pagination");
-    const selectedTags = new Set();
+    const input = document.querySelector<HTMLInputElement>("#course-search")!;
+    const listView = document.querySelector<HTMLElement>("#course-list")!;
+    const treeView = document.querySelector<HTMLElement>("#course-tree-list")!;
+    const filterPanel = document.querySelector<HTMLElement>("#tag-filter")!;
+    const filterToggles = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-filter-group]"));
+    const filterOptions = Array.from(filterPanel.querySelectorAll<HTMLElement>("[data-filter-options]"));
+    const closeFilter = document.querySelector<HTMLButtonElement>("#course-close-filter")!;
+    const selection = document.querySelector<HTMLElement>("#course-selection")!;
+    const clearTags = document.querySelector<HTMLButtonElement>("#course-clear-tags")!;
+    const resetSearch = document.querySelector<HTMLButtonElement>("#course-reset-search")!;
+    const resultCount = document.querySelector<HTMLElement>("#course-result-count")!;
+    const tagButtons = Array.from(filterPanel.querySelectorAll<HTMLButtonElement>("[data-tag]"));
+    const removeButtons = Array.from(selection.querySelectorAll<HTMLButtonElement>("[data-remove-tag]"));
+    const modeButtons = Array.from(filterPanel.querySelectorAll<HTMLButtonElement>("[data-filter-mode]"));
+    const viewButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-course-view]"));
+    const listCards = Array.from(listView.querySelectorAll<HTMLElement>(".course-card"));
+    const treeCards = Array.from(treeView.querySelectorAll<HTMLElement>(".course-card"));
+    const empty = document.querySelector<HTMLElement>("#empty-state")!;
+    const pagination = document.querySelector<HTMLElement>("#course-pagination")!;
+    const selectedTags = new Set<string>();
     let filterMode = "multi";
     let currentPage = 1;
     let treeMode = false;
+    let activeFilter: HTMLButtonElement | null = null;
 
     function currentCards() {
       return treeMode ? treeCards : listCards;
@@ -132,7 +162,7 @@ const summaryText = (value) => String(value ?? "")
       return currentCards().filter((item) => item.dataset.filtered === "true");
     }
 
-    function matchesTags(item) {
+    function matchesTags(item: HTMLElement) {
       if (!selectedTags.size) return true;
       const tags = new Set((item.dataset.tags || "").split("|").filter(Boolean));
       if (filterMode === "single") return Array.from(selectedTags).some((tag) => tags.has(tag));
@@ -140,12 +170,12 @@ const summaryText = (value) => String(value ?? "")
     }
 
     function updateTreeContainers() {
-      document.querySelectorAll(".course-tree-group").forEach((group) => {
-        const hasVisible = Array.from(group.querySelectorAll(".course-card")).some((item) => !item.hidden);
+      document.querySelectorAll<HTMLElement>(".course-tree-group").forEach((group) => {
+        const hasVisible = Array.from(group.querySelectorAll<HTMLElement>(".course-card")).some((item) => !item.hidden);
         group.hidden = !hasVisible;
       });
-      document.querySelectorAll(".course-tree-term").forEach((term) => {
-        const hasVisible = Array.from(term.querySelectorAll(".course-tree-group")).some((group) => !group.hidden);
+      document.querySelectorAll<HTMLElement>(".course-tree-term").forEach((term) => {
+        const hasVisible = Array.from(term.querySelectorAll<HTMLElement>(".course-tree-group")).some((group) => !group.hidden);
         term.hidden = !hasVisible;
       });
     }
@@ -195,7 +225,7 @@ const summaryText = (value) => String(value ?? "")
 
     // 课程搜索仅匹配课程名，分级：0=前缀连续 1=中间连续 2=按序全字(子序列,缩写如"高数")
     // 3=部分按序(命中≥2字且≥2/3)，仅当无更优结果时兜底且封顶20条。
-    function matchRank(name, keyword) {
+    function matchRank(name: string, keyword: string) {
       if (!keyword) return 0;
       const at = name.indexOf(keyword);
       if (at === 0) return 0;
@@ -216,72 +246,505 @@ const summaryText = (value) => String(value ?? "")
       return null;
     }
 
-    function applyFilters(resetPage = true) {
+    function applyFilters() {
       const keyword = input.value.trim().toLowerCase();
       let visible = 0;
       let partialShown = 0;
-      const ranks = new Map();
+      const ranks = new Map<HTMLElement, number | null>();
       for (const item of currentCards()) {
-        const rank = keyword ? matchRank(item.dataset.search.toLowerCase(), keyword) : 0;
+        const rank = keyword ? matchRank((item.dataset.search ?? "").toLowerCase(), keyword) : 0;
         ranks.set(item, rank);
       }
       for (const item of currentCards()) {
-        const rank = ranks.get(item);
+        const rank = ranks.get(item) ?? null;
         const matched = keyword
           ? rank !== null && (rank < 3 || partialShown++ < 20) && matchesTags(item)
           : matchesTags(item);
         item.dataset.filtered = String(matched);
         if (matched) visible += 1;
       }
-      if (resetPage) currentPage = 1;
-      if (empty) empty.hidden = visible !== 0;
+      currentPage = 1;
+      empty.hidden = visible !== 0;
+      resetSearch.hidden = !keyword && !selectedTags.size;
+      const countText = `${visible} 门课程`;
+      if (resultCount.textContent !== countText) resultCount.textContent = countText;
       renderPagination();
     }
 
-    input?.addEventListener("input", () => applyFilters());
+    function updateSelectedTags() {
+      tagButtons.forEach((button) => {
+        button.setAttribute("aria-pressed", String(selectedTags.has(button.dataset.tag!)));
+      });
+      removeButtons.forEach((button) => {
+        button.hidden = !selectedTags.has(button.dataset.removeTag!);
+      });
+      filterToggles.forEach((button) => {
+        const options = filterOptions.find((group) => group.dataset.filterOptions === button.dataset.filterGroup);
+        const count = options?.querySelectorAll('[aria-pressed="true"]').length ?? 0;
+        button.dataset.selected = String(count > 0);
+        button.querySelector("[data-filter-label]")!.textContent = count
+          ? `${button.dataset.filterTitle} · ${count}`
+          : button.dataset.label!;
+      });
+      selection.hidden = selectedTags.size === 0;
+      applyFilters();
+    }
+
+    input.addEventListener("input", () => applyFilters());
+
+    function showFilter(button: HTMLButtonElement | null) {
+      activeFilter?.setAttribute("aria-expanded", "false");
+      activeFilter = button;
+      activeFilter?.setAttribute("aria-expanded", "true");
+      filterPanel.hidden = !button;
+      filterOptions.forEach((group) => {
+        group.hidden = group.dataset.filterOptions !== button?.dataset.filterGroup;
+      });
+    }
+
+    function dismissFilter() {
+      activeFilter?.focus();
+      showFilter(null);
+    }
+
+    filterToggles.forEach((button) => {
+      button.addEventListener("click", () => showFilter(activeFilter === button ? null : button));
+      button.addEventListener("keydown", (event) => {
+        if (activeFilter && event.key === "Escape") dismissFilter();
+      });
+    });
+    closeFilter.addEventListener("click", dismissFilter);
+    filterPanel.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") dismissFilter();
+    });
 
     tagButtons.forEach((button) => {
       button.addEventListener("click", () => {
-        const tag = button.dataset.tag;
-        if (filterMode === "single") {
-          selectedTags.clear();
-          tagButtons.forEach((item) => item.dataset.active = "false");
-        }
-        if (selectedTags.has(tag)) {
+        const tag = button.dataset.tag!;
+        if (filterMode === "multi" && selectedTags.has(tag)) {
           selectedTags.delete(tag);
-          button.dataset.active = "false";
         } else {
+          if (filterMode === "single") selectedTags.clear();
           selectedTags.add(tag);
-          button.dataset.active = "true";
         }
-        applyFilters();
+        updateSelectedTags();
       });
+    });
+
+    removeButtons.forEach((button) => {
+      button.addEventListener("click", () => {
+        selectedTags.delete(button.dataset.removeTag!);
+        updateSelectedTags();
+        (removeButtons.find((item) => !item.hidden) ?? activeFilter ?? input).focus();
+      });
+    });
+
+    clearTags.addEventListener("click", () => {
+      selectedTags.clear();
+      updateSelectedTags();
+      (activeFilter ?? input).focus();
+    });
+
+    resetSearch.addEventListener("click", () => {
+      input.value = "";
+      selectedTags.clear();
+      updateSelectedTags();
+      input.focus();
     });
 
     modeButtons.forEach((button) => {
       button.addEventListener("click", () => {
-        filterMode = button.dataset.filterMode;
-        modeButtons.forEach((item) => item.classList.toggle("active", item === button));
+        filterMode = button.dataset.filterMode!;
+        modeButtons.forEach((item) => item.setAttribute("aria-pressed", String(item === button)));
         if (filterMode === "single" && selectedTags.size > 1) {
           const first = Array.from(selectedTags)[0];
           selectedTags.clear();
           selectedTags.add(first);
-          tagButtons.forEach((item) => item.dataset.active = item.dataset.tag === first ? "true" : "false");
         }
+        updateSelectedTags();
+      });
+    });
+
+    viewButtons.forEach((button) => {
+      button.addEventListener("click", () => {
+        if (button.getAttribute("aria-pressed") === "true") return;
+        treeMode = button.dataset.courseView === "tree";
+        treeView.hidden = !treeMode;
+        listView.hidden = treeMode;
+        viewButtons.forEach((item) => item.setAttribute("aria-pressed", String(item === button)));
         applyFilters();
       });
     });
 
-    treeToggle?.addEventListener("click", () => {
-      treeMode = treeView.hidden;
-      treeView.hidden = !treeMode;
-      listView.hidden = treeMode;
-      treeToggle.setAttribute("aria-pressed", String(treeMode));
-      treeToggle.textContent = treeMode ? "列表视图" : "层级结构";
-      currentPage = 1;
-      applyFilters(false);
-    });
-
     applyFilters();
   </script>
+
+  <style>
+    .course-catalog {
+      padding-top: 24px;
+    }
+
+    .catalog-search {
+      container-type: inline-size;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .catalog-filter-controls {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 12px;
+    }
+
+    .catalog-search-field {
+      display: flex;
+      align-items: center;
+      min-width: 0;
+      gap: 10px;
+      padding-inline: 14px;
+      border: 1px solid var(--line);
+      border-radius: 11px;
+      color: var(--muted);
+      background: var(--surface);
+      cursor: text;
+    }
+
+    .catalog-search-field:focus-within {
+      border-color: var(--primary-dark);
+      outline: 2px solid var(--primary-dark);
+      outline-offset: 1px;
+    }
+
+    .catalog-search-field input {
+      width: 100%;
+      min-width: 0;
+      min-height: 50px;
+      padding: 0;
+      border: 0;
+      color: var(--text);
+      background: transparent;
+      font: inherit;
+    }
+
+    .catalog-search-field input:focus {
+      outline: none;
+    }
+
+    .catalog-search-field input::placeholder {
+      color: var(--muted);
+      opacity: 1;
+    }
+
+    .catalog-search svg {
+      flex: none;
+      width: 18px;
+      height: 18px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.75;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .catalog-filter-toggle,
+    .catalog-switch button,
+    .catalog-tag,
+    .catalog-text-button {
+      border: 1px solid transparent;
+      border-radius: var(--radius);
+      color: var(--text);
+      background: transparent;
+      font: inherit;
+      font-size: 0.875rem;
+      cursor: pointer;
+    }
+
+    .catalog-filter-toggle {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      min-height: 42px;
+      padding-inline: 12px;
+      border-color: var(--line);
+      border-radius: 10px;
+      background: var(--surface);
+      font-weight: 650;
+      text-align: start;
+    }
+
+    .catalog-filter-toggle:not(:disabled):hover {
+      border-color: var(--primary-dark);
+    }
+
+    .catalog-filter-toggle:disabled {
+      color: var(--muted);
+      cursor: default;
+    }
+
+    .catalog-filter-toggle[aria-expanded="true"],
+    .catalog-filter-toggle[data-selected="true"],
+    .catalog-tag[aria-pressed="true"],
+    .catalog-tag.catalog-remove-tag {
+      border-color: color-mix(in srgb, var(--primary-dark) 40%, var(--line-soft));
+      color: var(--primary-dark);
+      background: color-mix(in srgb, var(--primary-dark) 9%, var(--surface));
+    }
+
+    .catalog-filter-toggle[aria-expanded="true"] .catalog-chevron {
+      transform: rotate(180deg);
+    }
+
+    .catalog-filters {
+      margin-top: 8px;
+      padding: 12px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--surface);
+    }
+
+    .catalog-selection {
+      margin-top: 10px;
+    }
+
+    .catalog-filter-settings,
+    .catalog-results-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      color: var(--muted);
+      font-size: 0.875rem;
+    }
+
+    .catalog-filter-settings {
+      margin-bottom: 10px;
+    }
+
+    .catalog-results-bar {
+      margin-block: 16px 12px;
+    }
+
+    .catalog-results-heading {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 4px 12px;
+    }
+
+    .catalog-results-heading h2 {
+      margin: 0;
+      color: var(--text);
+      font-size: 1.25rem;
+    }
+
+    .catalog-results-bar p {
+      margin: 0;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .catalog-switch {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 2px;
+      padding: 2px;
+      border: 1px solid var(--line-soft);
+      border-radius: calc(var(--radius) + 2px);
+      background: var(--surface-soft);
+    }
+
+    .catalog-switch button {
+      min-height: 34px;
+      padding: 4px 10px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .catalog-switch button:hover {
+      color: var(--text);
+      background: var(--surface);
+    }
+
+    .catalog-switch button[aria-pressed="true"] {
+      color: #fff;
+      background: var(--catalog-selection-bg);
+      font-weight: 650;
+    }
+
+    .catalog-selection,
+    .catalog-tags {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .catalog-selection > .catalog-tags {
+      flex: 1 1 10rem;
+    }
+
+    .catalog-tag {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      min-height: 34px;
+      max-width: 100%;
+      padding: 5px 9px;
+      background: var(--surface-soft);
+      overflow-wrap: anywhere;
+    }
+
+    .catalog-tag:hover {
+      border-color: var(--primary-dark);
+    }
+
+    .catalog-tag[aria-pressed="true"]::before {
+      content: "";
+      flex: none;
+      width: 5px;
+      height: 9px;
+      border: solid currentColor;
+      border-width: 0 2px 2px 0;
+      transform: translateY(-1px) rotate(45deg);
+    }
+
+    .catalog-remove-tag svg {
+      width: 14px;
+      height: 14px;
+    }
+
+    .catalog-text-button {
+      min-height: 34px;
+      padding: 4px 8px;
+      color: var(--primary-dark);
+    }
+
+    .catalog-text-button:hover {
+      text-decoration: underline;
+    }
+
+    .catalog-search button:focus-visible,
+    .catalog-results-bar button:focus-visible,
+    .catalog-empty button:focus-visible {
+      outline: 2px solid var(--primary-dark);
+      outline-offset: 2px;
+    }
+
+    .catalog-empty p {
+      margin: 0 0 4px;
+    }
+
+    @container (max-width: 35rem) {
+      .catalog-filter-controls {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+      }
+    }
+
+    @media (pointer: coarse) {
+      .catalog-filter-toggle,
+      .catalog-switch button,
+      .catalog-tag,
+      .catalog-text-button {
+        min-height: 44px;
+      }
+    }
+  </style>
+
+  <style is:global>
+    .course-catalog-shell {
+      --primary: #811ca6;
+      --primary-dark: #61177c;
+      --catalog-selection-bg: #712c98;
+      color: var(--text);
+      background: var(--bg);
+    }
+
+    :root[data-theme="dark"] .course-catalog-shell {
+      --bg: #17161d;
+      --surface: #211e28;
+      --surface-soft: #272331;
+      --text: #f3eef7;
+      --muted: #bbb2c5;
+      --line: #474052;
+      --line-soft: #393241;
+      --primary: #8a63c9;
+      --primary-dark: #c7a6f0;
+      --catalog-selection-bg: #7a50b0;
+    }
+
+    .course-catalog-shell .topbar {
+      min-height: 104px;
+      padding-block: 18px;
+    }
+
+    .course-catalog-shell .brand-mark-image {
+      flex: none;
+      background: transparent;
+    }
+
+    .course-catalog-shell .brand-mark-image img {
+      display: block;
+      border-radius: 8px;
+    }
+
+    .course-catalog-shell .side-nav a.active,
+    :root[data-theme="dark"] .course-catalog-shell .side-nav a.active,
+    :root[data-theme="dark"] .course-catalog-shell .side-nav a:hover {
+      color: var(--primary-dark);
+      background: color-mix(in srgb, var(--primary) 20%, var(--surface));
+    }
+
+    :root[data-theme="dark"] .course-catalog-shell .topbar {
+      background: #2a1a47;
+    }
+
+    :root[data-theme="dark"] .course-catalog-shell .sidebar {
+      background: #1e1a26;
+    }
+
+    :root[data-theme="dark"] .course-catalog-shell .top-link,
+    :root[data-theme="dark"] .course-catalog-shell .sidebar-toggle {
+      color: var(--text);
+      border-color: #67478f;
+      background: #38235c;
+    }
+
+    :root[data-theme="dark"] .course-catalog-shell .top-link:hover,
+    :root[data-theme="dark"] .course-catalog-shell .sidebar-toggle:hover {
+      border-color: var(--primary-dark);
+      background: #47296f;
+    }
+
+    .course-catalog-shell .catalog-card.course-card:hover {
+      border-color: var(--primary-dark);
+      background: color-mix(in srgb, var(--primary-dark) 4%, var(--surface));
+    }
+
+    @media (max-width: 480px) {
+      .course-catalog-shell .brand {
+        padding: 4px 0 10px;
+      }
+
+      .course-catalog-shell .side-nav {
+        gap: 4px;
+      }
+
+      .course-catalog-shell .side-nav a {
+        gap: 4px;
+        min-height: 44px;
+        padding: 6px 4px;
+        font-size: 0.8125rem;
+      }
+
+      .course-catalog-shell .nav-icon svg {
+        width: 16px;
+        height: 16px;
+      }
+    }
+  </style>
 </Layout>

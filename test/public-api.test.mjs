@@ -6,7 +6,7 @@ import { createLearningCompassService } from "../server/learning-compass-service
 const uidA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const uidB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
-function fixture() {
+function fixture({ teachingRoster } = {}) {
   const manifest = {
     version: 1,
     repository: "private/repository",
@@ -63,6 +63,7 @@ function fixture() {
     readManifest: () => structuredClone(manifest),
     readReviews: () => structuredClone(reviews),
     readHome: () => ({ announcement: "服务器公告", privateField: "never expose" }),
+    teachingRoster,
     learningCompass: createLearningCompassService({
       version: "testsnapshot01",
       content_updated_at: "2026-08-16T12:00:00+08:00",
@@ -132,11 +133,42 @@ test("public DTOs whitelist fields and preserve server taxonomy", () => {
   assert.deepEqual(result.items[0].teachers, ["张老师"]);
   assert.equal(result.items[0].ratings.average, 5);
   const payload = { home: service.home(), course: service.course(uidA), resources: service.resources(uidA), groups: service.reviewGroups() };
+  assert.deepEqual(payload.home.latest_updates, [
+    { id: uidA, title: "中文课程", summary: "课程摘要", updated: "2026-08-15", tags: payload.course.tags },
+    { id: uidB, title: "另一课程", summary: "第二门课", updated: "2026-08-14", tags: [] },
+  ]);
   const keys = collectObjectKeys(payload);
   for (const forbidden of ["basePath", "source", "resourceRoot", "repository", "hiddenMetaTags", "ipHash", "userAgent", "privateField"]) {
     assert.equal(keys.has(forbidden), false, `public JSON leaked key ${forbidden}`);
   }
   assert.equal(JSON.stringify(payload).includes("E:\\\\private"), false, "public JSON leaked a private path value");
+});
+
+test("course overview adds published handbook references without duplicating existing links", () => {
+  const courseId = "8e98ccde-c669-4d0a-95ca-a0585a639456";
+  const citedId = "aac92b7b-5b3c-44ad-b436-42dff093179a";
+  const otherId = "0da33028-2a07-4b73-bea4-4eb74b02d261";
+  const guideId = "handbook-nekywqk5giak28k8cwpcoqkanjb";
+  const guideUrl = `https://nkustudy.top/guides/${guideId}`;
+  const existing = `原简介\n\n[计密网生存手册](${guideUrl}#chapter)`;
+  const service = new PublicApiService({
+    readManifest: () => ({ courses: [
+      { uid: courseId, title: "人工智能导论", summary: "原简介", sections: [] },
+      { uid: citedId, title: "离散数学（计算机学院）", summary: existing, sections: [] },
+      { uid: otherId, title: "离散数学", summary: "软件学院简介", sections: [] },
+    ] }),
+    readReviews: () => ({ reviews: [] }),
+    readHome: () => ({}),
+    reviewSubmissionService: {},
+    learningCompass: { searchItems: () => [{ id: guideId }] },
+  });
+  const detail = service.course(courseId);
+  assert.equal(detail.summary, "原简介");
+  assert.match(detail.description, /^原简介\n\n生存手册「大二上 · 人工智能导论」/);
+  assert.ok(detail.description.includes(`[学习指南针 · 计密网生存手册](${guideUrl}/)`));
+  assert.match(detail.description, /\[飞书原文\]\(https:\/\/nankai\.feishu\.cn\/wiki\//);
+  assert.equal(service.course(citedId).description, existing);
+  assert.equal(service.course(otherId).description, "软件学院简介");
 });
 
 test("course search, pagination, and bounds are deterministic", () => {
@@ -166,6 +198,42 @@ test("complete search index exposes four whitelisted result types with a stable 
   assert.equal(Object.hasOwn(resource, "download_url"), false);
   const keys = collectObjectKeys(first);
   for (const forbidden of ["basePath", "path", "source", "resourceRoot", "ipHash", "userAgent"]) assert.equal(keys.has(forbidden), false);
+});
+
+test("verified teaching assignments surface in search without creating ratings or review groups", () => {
+  const teachingRoster = {
+    department: "软件学院",
+    term: "2026–2027 学年第一学期",
+    updated_at: "2026-11-22T00:00:00+08:00",
+    courses: [
+      { name: "中文课程", course_id: uidA, teachers: ["张老师", "胡老师"] },
+      { name: "另一课程", course_id: uidB, teachers: ["胡老师"] },
+      { name: "目录课", teachers: ["张老师", "陆老师"] },
+      { name: "未上架课程", course_id: "missing", teachers: ["陆老师"] },
+    ],
+  };
+  const { service } = fixture({ teachingRoster });
+  const index = service.searchIndex();
+  const teachers = index.items.filter((item) => item.type === "teacher");
+  assert.equal(teachers.length, 3);
+  assert.equal(index.generated_at, "2026-11-21T16:00:00.000Z");
+  assert.deepEqual(teachers.find((item) => item.name === "张老师").related_course_ids, [uidA]);
+  const linkedTeacher = teachers.find((item) => item.name === "胡老师");
+  assert.deepEqual(linkedTeacher.related_course_ids, [uidA, uidB]);
+  assert.equal(linkedTeacher.subtitle, "");
+  assert.equal(linkedTeacher.search_text, "胡老师");
+  const catalogOnly = teachers.find((item) => item.name === "陆老师");
+  assert.deepEqual(catalogOnly.related_course_ids, []);
+  assert.equal(catalogOnly.subtitle, "");
+  assert.equal(catalogOnly.search_text, "陆老师");
+  assert.deepEqual(index.items.find((item) => item.type === "course" && item.id === uidA).teachers, ["张老师", "胡老师"]);
+  assert.equal(service.courses(new URLSearchParams("q=胡老师")).total, 2);
+  assert.deepEqual(service.course(uidB).teachers, ["胡老师"]);
+  assert.deepEqual(service.course(uidB).ratings, { average: null, count: 0, show_aggregate: false });
+  assert.deepEqual(service.course(uidB).teacher_groups, []);
+  assert.equal(service.course(uidA).ratings.average, 5);
+  assert.equal(service.course(uidA).ratings.count, 1);
+  assert.equal(service.reviewGroups().total, 2);
 });
 
 test("guide list and detail validate categories and expose sections/sources", () => {

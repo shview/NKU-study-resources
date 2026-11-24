@@ -46,6 +46,7 @@ import { buildCatalogCourseImports } from "./catalog-import.mjs";
 import { ServiceAuthStore } from "./service-auth-store.mjs";
 import { MpFavoritesService } from "./mp-favorites-service.mjs";
 import { CourseCatalogService } from "./course-catalog-service.mjs";
+import softwareTeachingRoster from "./data/software-teaching-2026-autumn.json" with { type: "json" };
 import { FeishuNotifyService } from "./feishu-notify-service.mjs";
 import { readJsonBody } from "./read-json-body.mjs";
 import { compareManifestWithDiscovery, mergeCourseR2Discovery, mergeR2Discoveries } from "./r2-sync-merge.mjs";
@@ -316,6 +317,7 @@ const publicApiService = new PublicApiService({
   readVisitStats: readVisitStats,
   readFeedback: () => readFeedback(),
   courseCatalog,
+  teachingRoster: softwareTeachingRoster,
   reviewSubmissionService,
   publicResourceOrigin: process.env.PUBLIC_RESOURCE_ORIGIN || "https://resources.nkustudy.top",
   guideCorrectionUrl: process.env.PUBLIC_GUIDE_CORRECTION_URL || "https://nkustudy.top/feedback",

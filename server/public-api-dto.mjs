@@ -202,7 +202,7 @@ export function countResources(course) {
   return (course.sections || []).reduce((sum, section) => sum + (section.files || []).length, 0);
 }
 
-export function publicCourseDto(course, reviewGroups, manifest) {
+export function publicCourseDto(course, reviewGroups, manifest, rosterTeachers = []) {
   const teacherGroups = teacherGroupsFor(course, reviewGroups);
   const ratings = courseRating(course, reviewGroups);
   return {
@@ -217,7 +217,7 @@ export function publicCourseDto(course, reviewGroups, manifest) {
     category_name: text(course.group, 120),
     tags: stringList(course.tags, 30, 80).filter((tag) => isVisibleCourseMetaTag(manifest, course, tag)),
     assessment: text(course.assessment, 120),
-    teachers: teacherGroups.map((group) => group.teacher_name),
+    teachers: [...new Set([...teacherGroups.map((group) => group.teacher_name), ...rosterTeachers])],
     teacher_groups: teacherGroups,
     resource_count: countResources(course),
     review_count: ratings.count,

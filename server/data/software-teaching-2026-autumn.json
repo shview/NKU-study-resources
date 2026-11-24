@@ -1,0 +1,30 @@
+{
+  "department": "软件学院课表",
+  "term": "2026–2027 学年第一学期",
+  "updated_at": "2026-11-22T00:00:00+08:00",
+  "courses": [
+    { "name": "线性代数", "course_id": "9343275d-9e85-5be1-9a0c-c6dc016f345d", "teachers": ["王超", "胡梦婷"] },
+    { "name": "高级语言程序设计 2-1", "course_id": "6f678298-f3b8-505c-8c6e-29087026ddec", "teachers": ["张波"] },
+    { "name": "高级语言程序设计 2-1（理论与实验）", "course_id": "6f678298-f3b8-505c-8c6e-29087026ddec", "teachers": ["殷爱茹"] },
+    { "name": "高级语言程序设计 2-1（实验）", "course_id": "6f678298-f3b8-505c-8c6e-29087026ddec", "teachers": ["朱锦潮"] },
+    { "name": "数据结构（含实验）", "course_id": "d0f621dd-0ed3-409c-b7cb-f5ed7fb7864f", "teachers": ["刘明铭", "杨东宝"] },
+    { "name": "高级语言编程实训 2", "course_id": "34e3c72d-7aa6-43ca-b0c0-222270714a5d", "teachers": ["沈舒尹"] },
+    { "name": "前端开发实训", "course_id": "87f0c7b1-32de-4989-93de-986e68b9d67a", "teachers": ["朱静雯"] },
+    { "name": "软件基础与文化概论", "teachers": ["姜桂飞"] },
+    { "name": "离散数学", "course_id": "0da33028-2a07-4b73-bea4-4eb74b02d261", "teachers": ["陈锐", "张重群"] },
+    { "name": "Python 语言程序设计（含实验）", "teachers": ["朱锦潮", "王斌辉"] },
+    { "name": "企业级 AI 软件设计与开发", "teachers": ["田军"] },
+    { "name": "大语言模型", "teachers": ["孙羽菲", "胡梦婷"] },
+    { "name": "计算机网络（含实验）", "teachers": ["辜文蔚"] },
+    { "name": "机器学习导论（含实验）", "teachers": ["谢茂强"] },
+    { "name": "并行与分布式程序设计（含实验）", "teachers": ["隋轶丞"] },
+    { "name": "操作系统（含实验）", "teachers": ["李旭东", "王伟"] },
+    { "name": "人工智能导论", "teachers": ["张玉志", "孙羽菲"] },
+    { "name": "软件工程", "teachers": ["张海宁", "高楠"] },
+    { "name": "计算机图形学（含实验）", "teachers": ["王靖"] },
+    { "name": "计算机组成原理（实验）", "teachers": ["刘域"] },
+    { "name": "最优化建模与算法", "teachers": ["周建宇"] },
+    { "name": "数据科学", "teachers": ["师文轩"] },
+    { "name": "麒麟操作系统开发与迁移适配", "teachers": ["李旭东"] }
+  ]
+}

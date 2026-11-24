@@ -306,7 +306,7 @@ curl -sS https://nkustudy.top/api/v1/health
 ### `GET /api/v1/home`
 
 - 参数/正文：无。
-- 成功 `200`：`data.announcement`、`data.hot_courses`（最多 6 个课程对象）、`data.latest_updates`（最多 8 个 `{id,title,summary,updated}`）。
+- 成功 `200`：`data.announcement`、`data.hot_courses`（最多 6 个课程对象）、`data.latest_updates`（最多 8 个 `{id,title,summary,updated,tags}`）。`tags` 使用课程详情同一套公开标签过滤规则，无可见标签时为 `[]`。
 - 排序：热门课程依次按评价数、资源数、中文课程名；最新更新按 `updated` 倒序。
 
 ```bash
@@ -318,7 +318,8 @@ curl -sS https://nkustudy.top/api/v1/home
 - 参数/正文：无；一次返回同一快照中的全部公开课程、教师、资料和指南索引项，不是分页候选集。
 - 成功 `data`：`{version,generated_at,items,total}`。`version` 是白名单索引内容的 SHA-256 摘要截断值，内容不变则稳定；`generated_at` 是该快照所依赖的最新公开内容时间，使用带时区的 ISO 8601。
 - 每项共有 `id`、`type`、`type_label`、`badge`、`name`、`short_name`、`aliases`、`tags`、`teachers`、`search_text`、`subtitle`。缺失字符串为 `""`，缺失数组为 `[]`；`type` 只可能是 `course`、`teacher`、`resource`、`guide`。
-- 教师只来自已通过且能精确匹配现有课程的评价分组；相同规范化姓名合并，稳定 ID 为姓名的确定性哈希。当前没有权威教师注册表，因此无法区分同名教师，姓名修正会改变该 ID。
+- 教师来自已通过且能匹配正式课程的评价分组，以及经核对的任课课表。相同规范化姓名合并，稳定 ID 为姓名的确定性哈希。姓名修正会改变该 ID，补录前需核对同名人员。
+- 课表补录的教师结果用姓名检索，`subtitle` 为空。已核对正式课程 UUID 的关联同时加入 `related_course_ids` 和对应课程的 `teachers`，在课程结果和详情展示任课教师。评价和评分统计仍以已公开的学生评价为准。
 - 资料项额外返回 `course_id`、`course_name`、`resource_type`、`term_label`，不返回路径或下载地址；客户端跳转所属课程资料页。
 - 指南项额外返回 `category`、`updated_at`。课程项的简称/别名只读取网站源数据。
 
@@ -462,6 +463,7 @@ curl -G -sS https://nkustudy.top/api/v1/courses \
 
 - 路径参数 `courseUid`：课程不可变 UUID，需 URL 编码。
 - 成功 `200`：`data` 为课程对象。
+- 经核对的课程，`description` 可附对应的已公开生存手册小节和来源链接。已有相同指南链接时保留原描述。
 - 主要错误：`400 INVALID_PATH`、`404 COURSE_NOT_FOUND`。
 
 ```bash

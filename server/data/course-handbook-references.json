@@ -1,0 +1,83 @@
+[
+  {
+    "guideId": "handbook-nekywqk5giak28k8cwpcoqkanjb",
+    "label": "计密网生存手册",
+    "sourceUrl": "https://nankai.feishu.cn/wiki/NekYwQK5GiAk28k8cwPcoQKanJb",
+    "courses": {
+      "aac92b7b-5b3c-44ad-b436-42dff093179a": "大二上 · 离散数学",
+      "1eb19396-e6cd-479e-bf95-b10bb1d5e51e": "大二上 · 数据结构",
+      "8e98ccde-c669-4d0a-95ca-a0585a639456": "大二上 · 人工智能导论",
+      "fe733a42-d82b-537f-96df-a4b384ae1091": "大二上 · Python · 伯苓班（计伯）",
+      "06fa0eb2-e56e-5654-bea3-cec250fc6584": "大二下 · 计算机组成原理 · 伯苓班（计伯）"
+    }
+  },
+  {
+    "guideId": "handbook-pu3wwic5bizpgpkzi9hctkutnge",
+    "label": "软件学院生存手册",
+    "sourceUrl": "https://nankai.feishu.cn/wiki/Pu3WwiC5biZpgpkzi9hcTkutnGe",
+    "courses": {
+      "d0f621dd-0ed3-409c-b7cb-f5ed7fb7864f": "大二上 · 数据结构",
+      "0da33028-2a07-4b73-bea4-4eb74b02d261": "大二上 · 离散数学",
+      "95847805-0419-4f4f-a2d0-15687273c2f6": "大二上 · Python",
+      "87f0c7b1-32de-4989-93de-986e68b9d67a": "大二上 · 前端开发实训",
+      "540e39a4-9c2d-4ef5-ba11-39dadf8642ab": "大二上 · 软件文化概论",
+      "20322e76-d7f1-4296-a31e-a31aa4398097": "大二上 · 人工智能导论"
+    }
+  },
+  {
+    "guideId": "handbook-ftn9wyjgfi07wzk18qccmw99nje",
+    "label": "人工智能学院生存手册",
+    "sourceUrl": "https://nankai.feishu.cn/wiki/FTn9wyjGfi07WZk18qccMw99nje",
+    "courses": {
+      "d01a35c6-917e-44e4-875e-7be93ed69869": "大二上 · 数据结构",
+      "38e8f85f-08a7-45dc-bbc1-a37282c6d165": "大二上 · 离散数学"
+    }
+  },
+  {
+    "guideId": "handbook-ezouwzs0hibtx0kitixckqyonjc",
+    "label": "生存手册公共课篇",
+    "sourceUrl": "https://nankai.feishu.cn/wiki/EzoUwZS0hibTx0kitixckQyOnjc",
+    "courses": {
+      "a359a673-f9c8-4860-a6f1-14cb28345b0b": "文科类课程 · 大学语文",
+      "ac0e1991-7585-43cb-b690-df12ddd89ce6": "文科类课程 · 史纲",
+      "8c7a68c3-bff0-51b2-92fe-db0a1cb6b438": "文科类课程 · 马克思主义原理",
+      "0e31a95a-50d3-5c08-9eb0-4a17fda9b43d": "文科类课程 · 军理",
+      "59fe161b-840e-50a0-af87-fa88b12479b2": "大类课程 · 高数 · 高数上",
+      "77fbdd30-8f3b-57d3-b289-37753a9e07ec": "大类课程 · 高数",
+      "4e2b96db-4cfd-5280-9b76-eccd1c19e495": "大类课程 · 高数 · 高数下",
+      "9343275d-9e85-5be1-9a0c-c6dc016f345d": "大类课程 · 线性代数",
+      "ab62de95-21a5-5180-8540-6a0bf213df19": "大类课程 · 概率论",
+      "6f678298-f3b8-505c-8c6e-29087026ddec": "大类课程 · cpp · cpp 上",
+      "f9fcf465-a355-526a-b281-818db3b6410d": "大类课程 · cpp · cpp 下",
+      "cb87398f-47a9-58b4-89eb-fb7135c2ebea": "大类课程 · 大物 · 伯苓班（工伯）",
+      "39f29db5-00c3-5674-bab1-fd19d0714023": "大类课程 · 大学英语 · 大一",
+      "412fca19-8c21-5ccc-ad81-eb71e40df7d3": "大类课程 · 大学英语 · 大一"
+    }
+  },
+  {
+    "guideId": "handbook-zrywwxgyqinh3ak8zavcc6k7nme",
+    "label": "生存手册体育课篇",
+    "sourceUrl": "https://nankai.feishu.cn/wiki/ZRyWwxGYqinH3ak8zavcc6k7nme",
+    "courses": {
+      "480afedf-00e8-5a3e-a264-12bd7813c9a7": "体育课"
+    }
+  },
+  {
+    "guideId": "handbook-wxwcwtrl8ih2z9k1fekc4ldensf",
+    "label": "生存手册 E 课篇",
+    "sourceUrl": "https://nankai.feishu.cn/wiki/WXWCwtRL8ih2Z9k1FeKc4lDEnsf",
+    "courses": {
+      "8762d25e-dac6-4eb3-b8c0-e5d2fe83b280": "健康教育",
+      "a65fbcd3-12af-4b2b-a9db-d7da85861531": "生命科学与人文",
+      "e7748cfe-c248-40de-bfd1-f168b2baa82d": "环境修复实践与案例",
+      "b9fc6d7c-a509-4465-9591-f3a72222ad7a": "智慧云平台创新",
+      "65d1ab7c-d8a0-4655-a655-0286a5b960e7": "新型平板显示",
+      "ce03bbe9-a2fd-4cde-a3c7-1cb5665c29ef": "资源与环境",
+      "fbee2ac6-cfe0-4195-9317-c889a3a19e42": "社会学概论",
+      "b741915e-0294-4b0f-b6c1-48b493baa021": "数学文化",
+      "81333fd3-321f-4605-a91b-0c9faa6c0313": "中国古典诗词中的品格与修养（MOOC）",
+      "fba44913-9f81-4dde-9d3d-a58f0920b152": "环境污染与食品安全",
+      "e6de5012-3524-42e6-aa29-74f9eb23b6f6": "解放军为什么能赢——解放军军史简介"
+    }
+  }
+]

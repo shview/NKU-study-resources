@@ -46,3 +46,11 @@ SKIP：遵守协作隔离，没有改 guide-detail / mp-html / reader-style，�
 ## Git 交付补充（2026-11-18）
 
 本次将编译脚本、审核后的内容 JSON、166 张 C++ 原图、6 张生存手册原图、网站指南页和相关测试提交到网站仓库 `main`。`content/cpp-notes.json` 仍是独立候选；生产快照只包含已审核的 15 篇生存手册扩展，正式上线 C++ 章节需重新合并当时的最新快照并部署图片与服务。Git 提交本身不触发生产部署。
+
+## 生产发布与手机验收（2026-11-18）
+
+用户明确授权后，已基于刚读取的生产快照合并63章，线上指南由33篇增至96篇。166张原图同时写入当前静态发布目录及应用 public/guide-media/cpp-notes，内容源保留在应用 content/cpp-notes.json。未替换生产服务代码，原指南与AI检索通过实际生产DTO校验保持不变；快照原子替换后接口服务健康。
+
+公网63章HTML/目录逐项一致，166张原图均HTTP 200且SHA-256一致；证据 artifacts/cpp-notes/production-checks-20261118.json。快照备份及发布记录保留在服务器 /var/lib/nkustudy/deployments/20261118-cpp-notes。详细执行记录为 artifacts/cpp-notes/phone-deployment.md。
+
+开发者工具已关闭本地候选开关，实际使用公网目录、正文及图片验证通过；用户随后确认手机端也正常。本轮未上传微信版本、未提交或推送Git。后续重新生成网站快照时须继续合并 content/cpp-notes.json，不能用未合并C++的本地33篇基线覆盖线上96篇数据。

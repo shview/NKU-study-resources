@@ -1,0 +1,114 @@
+---
+import { countFiles, coursePath, type Course } from "../../lib/resources";
+
+interface Props {
+  course: Course;
+  tags: string[];
+}
+
+const { course, tags } = Astro.props;
+const featuredTags = [...new Set([course.group, course.assessment])]
+  .filter((tag): tag is string => Boolean(tag && tags.includes(tag)));
+const summary = String(course.summary ?? "")
+  .replace(/```[\s\S]*?```/g, " ")
+  .replace(/`([^`]+)`/g, "$1")
+  .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+  .replace(/[#>*_~`-]+/g, " ")
+  .replace(/\s+/g, " ")
+  .trim() || "待补充课程简介。";
+---
+
+<a class="course-card catalog-card" href={coursePath(course)} data-search={course.title} data-tags={tags.join("|")}>
+  <h3>{course.title}</h3>
+  <div class="catalog-card-meta">
+    {featuredTags.length > 0 && (
+      <div class="catalog-card-tags">
+        {featuredTags.map((tag) => <span>{tag}</span>)}
+      </div>
+    )}
+    <div class="catalog-card-facts">
+      {course.updated && <time datetime={course.updated}>更新 {course.updated}</time>}
+      <span>{countFiles(course)} 个文件</span>
+    </div>
+  </div>
+  <p>{summary}</p>
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+</a>
+
+<style>
+  .catalog-card.course-card {
+    position: relative;
+    display: grid;
+    gap: 8px;
+    padding: 15px 42px 15px 18px;
+    border-radius: 12px;
+    box-shadow: none;
+  }
+
+  .catalog-card h3 {
+    margin: 0;
+    font-size: clamp(1.05rem, 1rem + 0.45vw, 1.3rem);
+    line-height: 1.35;
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+  }
+
+  .catalog-card-meta,
+  .catalog-card-tags,
+  .catalog-card-facts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 7px 10px;
+  }
+
+  .catalog-card-meta {
+    justify-content: space-between;
+  }
+
+  .catalog-card-tags span {
+    padding: 3px 7px;
+    border-radius: 6px;
+    color: var(--primary-dark);
+    background: color-mix(in srgb, var(--primary-dark) 12%, var(--surface));
+    font-size: 0.75rem;
+    font-weight: 650;
+  }
+
+  .catalog-card-facts {
+    color: var(--muted);
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .catalog-card p {
+    display: -webkit-box;
+    margin: 0;
+    color: var(--muted);
+    font-size: 0.875rem;
+    line-height: 1.6;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .catalog-card svg {
+    position: absolute;
+    inset-inline-end: 14px;
+    top: 50%;
+    width: 18px;
+    height: 18px;
+    transform: translateY(-50%);
+    fill: none;
+    stroke: var(--primary-dark);
+    stroke-width: 1.65;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .catalog-card:focus-visible {
+    outline: 2px solid var(--primary-dark);
+    outline-offset: 2px;
+  }
+</style>

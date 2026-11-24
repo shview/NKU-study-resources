@@ -4,6 +4,7 @@ import { normalizeRecords as normalizeDonateRecords } from "./donate-records.mjs
 import { PublicApiError } from "./public-api-errors.mjs";
 import { createDefaultLearningCompassService } from "./learning-compass-service.mjs";
 import { SnapshotCache } from "./snapshot-cache.mjs";
+import handbookReferences from "./data/course-handbook-references.json" with { type: "json" };
 import {
   buildReviewGroups,
   isVisibleCourseMetaTag,
@@ -12,6 +13,10 @@ import {
   publicReviewGroupDto,
   teacherId,
 } from "./public-api-dto.mjs";
+
+const courseHandbooks = new Map(handbookReferences.flatMap(({ courses, ...handbook }) =>
+  Object.entries(courses).map(([courseId, section]) => [courseId, { ...handbook, section }])
+));
 
 function queryText(value, max = 120) {
   return String(value ?? "").trim().normalize("NFKC").slice(0, max);
@@ -59,8 +64,9 @@ function indexItemBase({ id, type, name, shortName = "", aliases = [], tags = []
 
 export class PublicApiService {
   #snapshotCache = null;
+  #rosterTeachersByCourse = new Map();
 
-  constructor({ readManifest, readReviews, readSnapshotVersion = null, snapshotCacheTtlMs = 3_000, snapshotCacheNow = undefined, readHome, readAbout = null, readDonate = null, donatePayReady = null, donatePayStore = null, donateOrderStore = null, notifyBase = "", wxpayFetch = undefined, learningCompass = null, guideAssistant = null, readVisitStats = () => null, readFeedback = null, courseCatalog = null, reviewSubmissionService, publicResourceOrigin = "https://resources.nkustudy.top", guideCorrectionUrl = "", assertMpAuthAttempt = () => true, mpAuthService = null, serviceRateLimiter = null } = {}) {
+  constructor({ readManifest, readReviews, readSnapshotVersion = null, snapshotCacheTtlMs = 3_000, snapshotCacheNow = undefined, readHome, readAbout = null, readDonate = null, donatePayReady = null, donatePayStore = null, donateOrderStore = null, notifyBase = "", wxpayFetch = undefined, learningCompass = null, guideAssistant = null, readVisitStats = () => null, readFeedback = null, courseCatalog = null, teachingRoster = null, reviewSubmissionService, publicResourceOrigin = "https://resources.nkustudy.top", guideCorrectionUrl = "", assertMpAuthAttempt = () => true, mpAuthService = null, serviceRateLimiter = null } = {}) {
     if (!readManifest || !readReviews || !readHome || !reviewSubmissionService) {
       throw new Error("PublicApiService dependencies are required.");
     }
@@ -81,6 +87,12 @@ export class PublicApiService {
     this.readVisitStats = readVisitStats;
     this.readFeedback = readFeedback || (() => ({ items: [] }));
     this.courseCatalog = courseCatalog;
+    this.teachingRoster = teachingRoster;
+    for (const { course_id: courseId, teachers } of teachingRoster?.courses ?? []) {
+      if (!courseId) continue;
+      const names = this.#rosterTeachersByCourse.get(courseId) ?? [];
+      this.#rosterTeachersByCourse.set(courseId, [...names, ...teachers]);
+    }
     this.reviewSubmissionService = reviewSubmissionService;
     this.publicResourceOrigin = publicResourceOrigin;
     this.guideCorrectionUrl = guideCorrectionUrl;
@@ -93,6 +105,10 @@ export class PublicApiService {
         load: () => structuredClone(this.#loadSnapshot()),
       });
     }
+  }
+
+  #courseDto(course, groups, manifest) {
+    return publicCourseDto(course, groups, manifest, this.#rosterTeachersByCourse.get(course.uid));
   }
 
   #loadSnapshot({ viewerId = null } = {}) {
@@ -209,14 +225,21 @@ export class PublicApiService {
     const { manifest, groups } = this.snapshot();
     const home = this.readHome();
     if (!home || typeof home !== "object") throw new Error("Runtime home data is unavailable.");
-    const courses = manifest.courses.map((course) => publicCourseDto(course, groups, manifest));
+    const courses = manifest.courses.map((course) => this.#courseDto(course, groups, manifest));
     const hotCourses = [...courses]
       .sort((left, right) => right.review_count - left.review_count || right.resource_count - left.resource_count || left.name.localeCompare(right.name, "zh-CN"))
       .slice(0, 6);
+    const tagsByCourseId = new Map(courses.map(({ id, tags }) => [id, tags]));
     const latestUpdates = [...manifest.courses]
       .sort((left, right) => String(right.updated || "").localeCompare(String(left.updated || "")) || left.title.localeCompare(right.title, "zh-CN"))
       .slice(0, 8)
-      .map((course) => ({ id: course.uid, title: String(course.title || "").slice(0, 120), summary: String(course.summary || "").slice(0, 500), updated: String(course.updated || "").slice(0, 80) }));
+      .map((course) => ({
+        id: course.uid,
+        title: String(course.title || "").slice(0, 120),
+        summary: String(course.summary || "").slice(0, 500),
+        updated: String(course.updated || "").slice(0, 80),
+        tags: tagsByCourseId.get(course.uid) ?? [],
+      }));
     const submissionOptions = (this.reviewSubmissionService.readRules?.().submissionOptions ?? {});
     return {
       announcement: String(home.announcement || "").trim().slice(0, 2000),
@@ -285,7 +308,7 @@ export class PublicApiService {
     const tag = queryText(searchParams.get("tag"));
     const assessment = queryText(searchParams.get("assessment"));
 
-    const allDtos = manifest.courses.map((course) => publicCourseDto(course, groups, manifest));
+    const allDtos = manifest.courses.map((course) => this.#courseDto(course, groups, manifest));
     const filtered = allDtos.filter((course) => {
       const haystack = [course.name, course.short_name, ...course.aliases, course.summary, course.term, course.group, course.assessment, ...course.tags, ...course.teachers].join("\n").normalize("NFKC").toLocaleLowerCase("zh-CN");
       return (!q || haystack.includes(q))
@@ -309,7 +332,19 @@ export class PublicApiService {
     const { manifest, groups } = this.snapshot();
     const course = manifest.courses.find((item) => item.uid === courseUid);
     if (!course) throw new PublicApiError(404, "课程不存在。", "COURSE_NOT_FOUND");
-    return publicCourseDto(course, groups, manifest);
+    const detail = this.#courseDto(course, groups, manifest);
+    const handbook = courseHandbooks.get(courseUid);
+    if (!handbook || !this.learningCompass.searchItems().some(({ id }) => id === handbook.guideId)) return detail;
+    const guideUrl = `https://nkustudy.top/guides/${handbook.guideId}`;
+    if (["/", ")", "?", "#"].some((suffix) => detail.description.includes(guideUrl + suffix))) return detail;
+    const guideLink = `[学习指南针 · ${handbook.label}](${guideUrl}/)`;
+    const sourceLink = detail.description.includes(handbook.sourceUrl) ? "" : ` · [飞书原文](${handbook.sourceUrl})`;
+    detail.description = [
+      detail.description,
+      `生存手册「${handbook.section}」收录了学生修读经验，可供学习与复习参考。`,
+      guideLink + sourceLink,
+    ].filter(Boolean).join("\n\n");
+    return detail;
   }
 
   resources(courseUid) {
@@ -330,7 +365,7 @@ export class PublicApiService {
   searchIndex() {
     const { manifest, groups, learningCompass } = this.snapshot();
     const coursesById = new Map(manifest.courses.map((course) => [course.uid, course]));
-    const courseDtos = new Map(manifest.courses.map((course) => [course.uid, publicCourseDto(course, groups, manifest)]));
+    const courseDtos = new Map(manifest.courses.map((course) => [course.uid, this.#courseDto(course, groups, manifest)]));
     const items = [];
 
     for (const course of manifest.courses) {
@@ -349,23 +384,33 @@ export class PublicApiService {
     }
 
     const teachers = new Map();
+    const entryFor = (name) => {
+      const key = queryText(name, 80);
+      if (!teachers.has(key)) teachers.set(key, { name, courseIds: new Set(), fromRoster: false });
+      return teachers.get(key);
+    };
     for (const group of groups) {
       if (!group.course || !group.teacher) continue;
-      const key = group.teacher.normalize("NFKC");
-      if (!teachers.has(key)) teachers.set(key, { name: group.teacher, courseIds: new Set() });
-      teachers.get(key).courseIds.add(group.course.uid);
+      entryFor(group.teacher).courseIds.add(group.course.uid);
+    }
+    for (const { course_id: courseId, teachers: names } of this.teachingRoster?.courses ?? []) {
+      for (const teacherName of names) {
+        const teacher = entryFor(teacherName);
+        teacher.fromRoster = true;
+        if (coursesById.has(courseId)) teacher.courseIds.add(courseId);
+      }
     }
     for (const teacher of teachers.values()) {
       const relatedCourseIds = [...teacher.courseIds].sort();
-      const relatedNames = relatedCourseIds.map((id) => coursesById.get(id)?.title).filter(Boolean);
+      const relatedNames = teacher.fromRoster ? [] : relatedCourseIds.map((id) => coursesById.get(id)?.title).filter(Boolean);
       items.push({
         ...indexItemBase({
           id: teacherId(teacher.name),
           type: "teacher",
           name: teacher.name,
           teachers: [teacher.name],
-          searchText: [teacher.name, ...relatedNames].join(" "),
-          subtitle: `相关课程 ${relatedCourseIds.length} 门`,
+          searchText: [teacher.name, ...new Set(relatedNames)].join(" "),
+          subtitle: teacher.fromRoster ? "" : `相关课程 ${relatedCourseIds.length} 门`,
         }),
         related_course_ids: relatedCourseIds,
       });
@@ -418,6 +463,7 @@ export class PublicApiService {
     const version = createHash("sha256").update(JSON.stringify(items), "utf8").digest("base64url").slice(0, 24);
     const timestamps = [
       manifest.updated,
+      this.teachingRoster?.updated_at,
       ...manifest.courses.map((course) => course.updated),
       learningCompass.contentUpdatedAt(),
       ...learningCompass.searchItems().map((guide) => guide.updated_at),
