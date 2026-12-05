@@ -1,11 +1,15 @@
 import { createHash, randomBytes } from "node:crypto";
-import { jsapiPrepay, miniPayParams, nativePrepay } from "./wxpay-v3.mjs";
+import { formatTimeExpire, jsapiPrepay, miniPayParams, nativePrepay } from "./wxpay-v3.mjs";
+import { orderTimeoutMs } from "./donate-pay-store.mjs";
 import { normalizeRecords as normalizeDonateRecords } from "./donate-records.mjs";
 import { PublicApiError } from "./public-api-errors.mjs";
 import { createDefaultLearningCompassService } from "./learning-compass-service.mjs";
 import { SnapshotCache } from "./snapshot-cache.mjs";
 import handbookReferences from "./data/course-handbook-references.json" with { type: "json" };
+import { normalizeReviewsDocument } from "./moderation-model.mjs";
+import { publicMpAnnouncements } from "./mp-announcements-model.mjs";
 import {
+  buildResourceUrl,
   buildReviewGroups,
   isVisibleCourseMetaTag,
   publicCourseDto,
@@ -45,6 +49,41 @@ function generatedAt(values) {
   return timestamps.length ? new Date(Math.max(...timestamps)).toISOString() : "";
 }
 
+// 下载地址接口用：path 只接受公开直链本身或去掉域名后的路径，保持与 download_url 相同的百分号编码。
+const DOWNLOAD_PATH_MAX = 2048;
+
+function decodeOnce(text) {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
+/** 把请求里的 path 归一化为可与公开直链比较的形式；无法识别返回空串。 */
+function requestedResourcePath(value, configuredOrigin) {
+  if (typeof value !== "string" || !value || value.length > DOWNLOAD_PATH_MAX) return "";
+  let text = value;
+  if (/^https?:\/\//i.test(text)) {
+    let url;
+    try {
+      url = new URL(text);
+    } catch {
+      return "";
+    }
+    if (url.origin !== new URL(configuredOrigin).origin || url.search || url.hash) return "";
+    text = url.pathname;
+  }
+  return text.replace(/^\/+/, "");
+}
+
+/** 可见文件在下载地址接口中的两种可比较形式：公开直链里的编码路径，以及解码后的 R2 对象 key。 */
+function downloadTargetOf({ manifest, course, file, configuredOrigin }) {
+  const { downloadUrl } = buildResourceUrl({ manifest, course, file, configuredOrigin });
+  const encodedPath = new URL(downloadUrl).pathname.replace(/^\/+/, "");
+  return { publicUrl: downloadUrl, encodedPath, key: decodeOnce(encodedPath) };
+}
+
 function indexItemBase({ id, type, name, shortName = "", aliases = [], tags = [], teachers = [], searchText = "", subtitle = "" }) {
   const typeLabels = { course: "课", teacher: "师", resource: "资", guide: "指" };
   return {
@@ -66,7 +105,7 @@ export class PublicApiService {
   #snapshotCache = null;
   #rosterTeachersByCourse = new Map();
 
-  constructor({ readManifest, readReviews, readSnapshotVersion = null, snapshotCacheTtlMs = 3_000, snapshotCacheNow = undefined, readHome, readAbout = null, readDonate = null, donatePayReady = null, donatePayStore = null, donateOrderStore = null, notifyBase = "", wxpayFetch = undefined, learningCompass = null, guideAssistant = null, readVisitStats = () => null, readFeedback = null, courseCatalog = null, teachingRoster = null, reviewSubmissionService, publicResourceOrigin = "https://resources.nkustudy.top", guideCorrectionUrl = "", assertMpAuthAttempt = () => true, mpAuthService = null, serviceRateLimiter = null } = {}) {
+  constructor({ readManifest, readReviews, readSnapshotVersion = null, snapshotCacheTtlMs = 3_000, snapshotCacheNow = undefined, readHome, readAbout = null, readDonate = null, donatePayReady = null, donatePayStore = null, donateOrderStore = null, notifyBase = "", wxpayFetch = undefined, learningCompass = null, guideAssistant = null, readVisitStats = () => null, readFeedback = null, readMpAnnouncements = null, courseCatalog = null, teachingRoster = null, reviewSubmissionService, publicResourceOrigin = "https://resources.nkustudy.top", guideCorrectionUrl = "", assertMpAuthAttempt = () => true, assertDownloadUrlAttempt = () => true, mpAuthService = null, serviceRateLimiter = null } = {}) {
     if (!readManifest || !readReviews || !readHome || !reviewSubmissionService) {
       throw new Error("PublicApiService dependencies are required.");
     }
@@ -86,6 +125,7 @@ export class PublicApiService {
     this.guideAssistant = guideAssistant;
     this.readVisitStats = readVisitStats;
     this.readFeedback = readFeedback || (() => ({ items: [] }));
+    this.readMpAnnouncements = readMpAnnouncements;
     this.courseCatalog = courseCatalog;
     this.teachingRoster = teachingRoster;
     for (const { course_id: courseId, teachers } of teachingRoster?.courses ?? []) {
@@ -97,6 +137,7 @@ export class PublicApiService {
     this.publicResourceOrigin = publicResourceOrigin;
     this.guideCorrectionUrl = guideCorrectionUrl;
     this.assertMpAuthAttempt = assertMpAuthAttempt;
+    this.assertDownloadUrlAttempt = assertDownloadUrlAttempt;
     if (readSnapshotVersion) {
       this.#snapshotCache = new SnapshotCache({
         readVersion: () => [readSnapshotVersion(), this.courseCatalog?.courses, this.learningCompass],
@@ -113,7 +154,7 @@ export class PublicApiService {
 
   #loadSnapshot({ viewerId = null } = {}) {
     const manifest = this.readManifest();
-    const reviewData = this.readReviews();
+    const reviewData = normalizeReviewsDocument(this.readReviews());
     if (!manifest || !Array.isArray(manifest.courses)) throw new Error("Runtime course data is unavailable.");
     const groups = buildReviewGroups(manifest, reviewData, this.courseCatalog, { viewerId });
     return { manifest, reviewData, groups };
@@ -127,6 +168,10 @@ export class PublicApiService {
     const data = structuredClone(viewerId ? { manifest: cached.manifest, reviewData: cached.reviewData } : cached);
     if (viewerId) data.groups = structuredClone(buildReviewGroups(data.manifest, data.reviewData, this.courseCatalog, { viewerId }));
     return { ...data, learningCompass: this.learningCompass };
+  }
+
+  invalidateSnapshot() {
+    this.#snapshotCache?.invalidate();
   }
 
   health() {
@@ -162,7 +207,17 @@ export class PublicApiService {
     };
   }
 
-  /** 小程序捐助下单：JSAPI v3，返回 wx.requestPayment 所需参数；订单先落库 pending，回调置 paid。 */
+  /**
+   * 小程序公告：后台「内容管理 → 小程序公告」保存的内容，与 /api/v1/home 的 announcement、网站公告都是不同的数据。
+   * 只含已发布的公告，发布时间新的在前；popup 只标在当前应弹出的那一条上（见 publicMpAnnouncements）。
+   * revision 是 items 的内容哈希（与搜索索引的 version 同一种写法），内容不变则不变。
+   */
+  mpAnnouncements({ now = Date.now() } = {}) {
+    const items = publicMpAnnouncements(this.readMpAnnouncements?.(), { now });
+    return { revision: createHash("sha256").update(JSON.stringify(items), "utf8").digest("base64url").slice(0, 24), items };
+  }
+
+  /** 小程序捐助下单：JSAPI v3，返回 wx.requestPayment 所需参数；订单先落库 pending，回调置 paid，超时未付由定时任务关单。 */
   async createDonateOrder(user, amount, { nickname = "", remark = "" } = {}) {
     if (!this.donatePayStore || !this.donateOrderStore) throw new PublicApiError(503, "支付功能暂未开通，正在接入中。", "DONATE_PAY_NOT_CONFIGURED");
     const config = this.donatePayStore.config();
@@ -172,7 +227,10 @@ export class PublicApiService {
     if (!Number.isSafeInteger(amountTotal) || amountTotal < 100 || amountTotal > 1000000) {
       throw new PublicApiError(400, "捐助金额需在 1-10000 元之间。", "INVALID_DONATE_AMOUNT");
     }
-    const outTradeNo = `DON${Date.now()}${randomBytes(4).toString("hex").toUpperCase()}`;
+    // 商户单号、本地失效时间与微信侧 time_expire 取同一份"现在"，保证两侧超时一致
+    const now = Date.now();
+    const expireAt = now + orderTimeoutMs(config.orderTimeoutMinutes);
+    const outTradeNo = `DON${now}${randomBytes(4).toString("hex").toUpperCase()}`;
     let prepayId;
     try {
       prepayId = await jsapiPrepay({
@@ -184,16 +242,17 @@ export class PublicApiService {
         amountTotal,
         openid,
         notifyUrl: `${this.notifyBase}/api/v1/donate/notify`,
+        timeExpire: formatTimeExpire(expireAt),
       });
     } catch (error) {
       console.error(`[donate] prepay failed: ${error.message} ${error.detail || ""}`);
       throw new PublicApiError(502, "支付下单失败，请稍后重试。", "DONATE_PREPAY_FAILED");
     }
-    this.donateOrderStore.create({ outTradeNo, userId: user.id, amountTotal, nickname, remark, source: "jsapi" });
+    this.donateOrderStore.create({ outTradeNo, userId: user.id, amountTotal, nickname, remark, source: "jsapi", now, expireAt });
     return miniPayParams({ appid: config.appid, prepayId, privateKeyPem: config.privateKey });
   }
 
-  /** 网页端 Native 扫码捐助：无需登录/openid，返回 code_url 由前端渲染二维码；同一回调入账。 */
+  /** 网页端 Native 扫码捐助：无需登录/openid，返回 code_url 由前端渲染二维码；同一回调入账，超时未付由定时任务关单。 */
   async createDonateOrderNative({ userId = 0, amount, nickname = "", remark = "" } = {}) {
     if (!this.donatePayStore || !this.donateOrderStore) throw new PublicApiError(503, "支付功能暂未开通，正在接入中。", "DONATE_PAY_NOT_CONFIGURED");
     const config = this.donatePayStore.config();
@@ -201,19 +260,22 @@ export class PublicApiService {
     if (!Number.isSafeInteger(amountTotal) || amountTotal < 100 || amountTotal > 1000000) {
       throw new PublicApiError(400, "捐助金额需在 1-10000 元之间。", "INVALID_DONATE_AMOUNT");
     }
-    const outTradeNo = `DON${Date.now()}${randomBytes(4).toString("hex").toUpperCase()}`;
+    // 商户单号、本地失效时间与微信侧 time_expire 取同一份"现在"，保证两侧超时一致
+    const now = Date.now();
+    const expireAt = now + orderTimeoutMs(config.orderTimeoutMinutes);
+    const outTradeNo = `DON${now}${randomBytes(4).toString("hex").toUpperCase()}`;
     let codeUrl;
     try {
-      codeUrl = await nativePrepay({ config, description: "NKUStudy 捐助支持", outTradeNo, amountTotal, notifyUrl: `${this.notifyBase}/api/v1/donate/notify`, fetchImpl: this.wxpayFetch });
+      codeUrl = await nativePrepay({ config, description: "NKUStudy 捐助支持", outTradeNo, amountTotal, notifyUrl: `${this.notifyBase}/api/v1/donate/notify`, timeExpire: formatTimeExpire(expireAt), fetchImpl: this.wxpayFetch });
     } catch (error) {
       console.error(`[donate] native prepay failed: ${error.message} ${error.detail || ""}`);
       throw new PublicApiError(502, "支付下单失败，请稍后重试。", "DONATE_PREPAY_FAILED");
     }
-    this.donateOrderStore.create({ outTradeNo, userId: Number(userId) || 0, amountTotal, nickname, remark, source: "native" });
+    this.donateOrderStore.create({ outTradeNo, userId: Number(userId) || 0, amountTotal, nickname, remark, source: "native", now, expireAt });
     return { code_url: codeUrl, out_trade_no: outTradeNo, amount };
   }
 
-  /** 网页端轮询订单状态（随机单号仅发起人可见）。 */
+  /** 网页端轮询订单状态（随机单号仅发起人可见）：pending 待支付 / paid 已支付 / closed 超时未付已关闭。 */
   donateOrderStatus(outTradeNo) {
     if (!this.donateOrderStore) throw new PublicApiError(503, "支付功能暂未开通。", "DONATE_PAY_NOT_CONFIGURED");
     const order = this.donateOrderStore.get(String(outTradeNo || "").slice(0, 40));
@@ -362,6 +424,30 @@ export class PublicApiService {
     return { course_id: course.uid, items, total: items.length };
   }
 
+  /**
+   * 下载地址接口的目标校验：课程必须存在，且 path 必须与该课程某个可见文件的公开直链完全一致，
+   * 因此调用方无法把它当成任意 R2 key 的签名机。只返回公开直链与解码后的 R2 对象 key。
+   * path 接受公开直链本身，或去掉域名后的路径（保留 download_url 中的百分号编码）。
+   */
+  downloadTarget(courseUid, requestedPath) {
+    const { manifest } = this.snapshot();
+    const course = manifest.courses.find((item) => item.uid === courseUid);
+    if (!course) throw new PublicApiError(404, "课程不存在。", "COURSE_NOT_FOUND");
+    const requested = requestedResourcePath(requestedPath, this.publicResourceOrigin);
+    if (!requested) throw new PublicApiError(404, "文件不存在。", "RESOURCE_NOT_FOUND");
+    const targets = [];
+    for (const section of course.sections || []) {
+      for (const file of section.files || []) {
+        if (String(file.path || "").split("/").at(-1)?.toLowerCase() === ".openlist") continue;
+        targets.push(downloadTargetOf({ manifest, course, file, configuredOrigin: this.publicResourceOrigin }));
+      }
+    }
+    // 先按直链中的编码形式精确匹配，再按解码后的对象 key 匹配；两种形式都不会做前缀或模糊匹配。
+    const target = targets.find((item) => item.encodedPath === requested) || targets.find((item) => item.key === requested);
+    if (!target) throw new PublicApiError(404, "文件不存在。", "RESOURCE_NOT_FOUND");
+    return { publicUrl: target.publicUrl, key: target.key };
+  }
+
   searchIndex() {
     const { manifest, groups, learningCompass } = this.snapshot();
     const coursesById = new Map(manifest.courses.map((course) => [course.uid, course]));
@@ -502,8 +588,8 @@ export class PublicApiService {
     return publicReviewGroupDto(group, { includeReviews: true });
   }
 
-  async reactReviewHelpful(reviewId, reaction, userId) {
-    const result = await this.reviewSubmissionService.reactHelpful(reviewId, userId, reaction);
+  async reactReviewHelpful(reviewId, reaction, userId, options = {}) {
+    const result = await this.reviewSubmissionService.reactHelpful(reviewId, userId, reaction, options);
     if (!result) throw new PublicApiError(404, "评价不存在。", "REVIEW_NOT_FOUND");
     return result;
   }
@@ -559,8 +645,8 @@ export class PublicApiService {
 
   getMyFeedback(userId, { page = 1, pageSize = 20 } = {}) {
     const feedback = this.readFeedback();
-    const safePage = Math.max(1, Number(page) || 1);
-    const safePageSize = Math.min(100, Math.max(1, Number(pageSize) || 20));
+    const safePage = positiveInteger(page, 1);
+    const safePageSize = positiveInteger(pageSize, 20, { max: 100 });
     const items = (feedback.items || [])
       .filter((item) => Number(item.user_id) === Number(userId))
       .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
@@ -568,6 +654,7 @@ export class PublicApiService {
       items: items.slice((safePage - 1) * safePageSize, safePage * safePageSize).map((item) => ({
         id: item.id, title: item.title, content: item.content, type: item.type,
         status: String(item.status || "open"), hidden: item.hidden === true,
+        handlingStatus: item.handlingStatus || "open", publicationState: item.publicationState || "pending", private: item.private === true,
         resourceRef: item.resourceRef || "", createdAt: item.createdAt || "", updatedAt: item.updatedAt || "",
         reply: String(item.reply || ""), repliedAt: item.repliedAt || "",
       })),
@@ -645,6 +732,6 @@ export class PublicApiService {
     }
     // Keep the public response stable while giving the audit layer the stored ID.
     context?.onSubmitted?.({ reviewId: result.reviewId || "", pending: result.pending });
-    return { submitted: true, pending: result.pending };
+    return { submitted: Boolean(result.reviewId), accepted: Boolean(result.reviewId), pending: result.pending };
   }
 }

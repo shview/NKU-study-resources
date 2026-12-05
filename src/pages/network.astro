@@ -1,0 +1,222 @@
+---
+import Layout from "../layouts/Layout.astro";
+---
+
+<Layout title="网络检测" eyebrow="Network Check" description="检测当前网络是否为校园网，以及能否下载课程资料。" noindex>
+  <section class="content network-page">
+    <article class="panel">
+      <div class="panel-header split-header">
+        <h2>网络检测</h2>
+        <div class="network-actions">
+          <button class="button" id="network-recheck" type="button">重新检测</button>
+          <button class="button secondary" id="network-copy" type="button">复制结果</button>
+        </div>
+      </div>
+      <div class="panel-body">
+        <p class="network-lead">这里显示的是你访问本站时，服务器看到的出口 IP。检测记录只保存在这台设备的浏览器里。</p>
+        <div class="network-result" aria-live="polite">
+          <div class="network-status" id="network-status">
+            <span class="network-badge" data-tone="pending">检测中…</span>
+            <p id="network-status-detail">正在请求服务器判定当前网络。</p>
+          </div>
+          <dl class="network-facts">
+            <div><dt>出口 IP</dt><dd id="network-ip">—</dd></div>
+            <div><dt>是否校园网</dt><dd id="network-campus">—</dd></div>
+            <div><dt>下载限制</dt><dd id="network-mode">—</dd></div>
+            <div><dt>检测时间</dt><dd id="network-time">—</dd></div>
+          </dl>
+        </div>
+        <div class="network-note">
+          <strong>开着代理或 VPN（包括 TUN / 增强模式）时</strong>
+          <p>代理会接管访问本站的流量，服务器看到的就是代理的出口，结果会显示为「非校园网」。检测前请关闭代理，或在代理软件里把 <code>nkustudy.top</code> 设为直连，然后点「重新检测」。</p>
+        </div>
+      </div>
+    </article>
+
+    <article class="panel">
+      <div class="panel-header split-header">
+        <h2>本机检测记录</h2>
+        <button class="button secondary" id="network-history-clear" type="button">清空记录</button>
+      </div>
+      <div class="panel-body">
+        <p class="muted">换一个网络（宿舍有线、教学区 Wi-Fi、手机流量……）就测一次，记录会留在这里方便对比。最多保留 20 条。</p>
+        <div class="network-history" id="network-history"></div>
+      </div>
+    </article>
+  </section>
+
+  <style>
+    .network-page { max-width: 860px; margin-inline: auto; }
+    .network-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+    .network-lead { margin: 0 0 16px; color: var(--muted); }
+    .network-result { padding: 18px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-soft); }
+    .network-status { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+    .network-status p { flex: 1 1 260px; margin: 0; min-width: 0; }
+    .network-badge { flex: none; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); font-size: 0.875rem; font-weight: 700; }
+    .network-badge[data-tone="ok"] { color: var(--primary); border-color: var(--primary-border); background: var(--primary-soft-bg); }
+    .network-badge[data-tone="blocked"] { color: var(--warning); border-color: color-mix(in srgb, var(--warning) 45%, transparent); background: color-mix(in srgb, var(--warning) 12%, transparent); }
+    .network-badge[data-tone="error"] { color: #b42318; border-color: color-mix(in srgb, #b42318 40%, transparent); background: color-mix(in srgb, #b42318 10%, transparent); }
+    .network-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px 20px; margin: 18px 0 0; }
+    .network-facts div { min-width: 0; }
+    .network-facts dt { color: var(--muted); font-size: 0.8rem; }
+    .network-facts dd { margin: 4px 0 0; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .network-note { margin-top: 16px; padding: 14px 16px; border: 1px dashed var(--line); border-radius: var(--radius); }
+    .network-note p { margin: 6px 0 0; line-height: 1.7; }
+    .network-history { margin-top: 14px; overflow-x: auto; }
+    .network-history table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    .network-history th, .network-history td { padding: 8px 24px 8px 0; border-bottom: 1px solid var(--line-soft); text-align: left; white-space: nowrap; }
+    .network-history th:last-child, .network-history td:last-child { padding-right: 0; }
+    .network-history th { color: var(--muted); font-weight: 600; }
+    .network-history td:last-child { white-space: normal; }
+    .network-empty { margin: 0; }
+  </style>
+
+  <script>
+    import { requireElement } from "../lib/browser-dom";
+
+    type AccessResult = { ip: string; campus: boolean; mode: string; message?: string };
+    type HistoryEntry = { checkedAt: string; ip: string; campus: boolean; mode: string };
+    const HISTORY_KEY = "nkustudy-network-check-history";
+    const HISTORY_LIMIT = 20;
+
+    const badge = requireElement("#network-status .network-badge", HTMLElement);
+    const statusDetail = requireElement("#network-status-detail", HTMLElement);
+    const ipField = requireElement("#network-ip", HTMLElement);
+    const campusField = requireElement("#network-campus", HTMLElement);
+    const modeField = requireElement("#network-mode", HTMLElement);
+    const timeField = requireElement("#network-time", HTMLElement);
+    const recheckButton = requireElement("#network-recheck", HTMLButtonElement);
+    const copyButton = requireElement("#network-copy", HTMLButtonElement);
+    const historyList = requireElement("#network-history", HTMLElement);
+    const historyClear = requireElement("#network-history-clear", HTMLButtonElement);
+    let latest: (AccessResult & { checkedAt: string }) | null = null;
+    let checking = false;
+
+    const modeLabel = (mode: string) => (mode === "enforced" ? "已开启（仅校园网可下载）" : "未开启");
+
+    function readHistory(): HistoryEntry[] {
+      try {
+        const parsed = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
+        return Array.isArray(parsed) ? parsed.filter((item) => item && typeof item.ip === "string" && typeof item.checkedAt === "string").slice(0, HISTORY_LIMIT) : [];
+      } catch {
+        return [];
+      }
+    }
+
+    function renderHistory() {
+      const entries = readHistory();
+      historyList.innerHTML = "";
+      if (!entries.length) {
+        const empty = document.createElement("p");
+        empty.className = "muted network-empty";
+        empty.textContent = "还没有检测记录。";
+        historyList.append(empty);
+        return;
+      }
+      const table = document.createElement("table");
+      table.innerHTML = "<thead><tr><th>时间</th><th>出口 IP</th><th>校园网</th><th>下载限制</th><th>备注</th></tr></thead>";
+      const body = document.createElement("tbody");
+      for (const entry of entries) {
+        const row = document.createElement("tr");
+        const remark = entry.mode === "enforced" ? (entry.campus ? "可以下载" : "无法下载文件") : "不影响下载";
+        const checkedAt = new Date(entry.checkedAt);
+        for (const text of [
+          Number.isNaN(checkedAt.getTime()) ? "—" : checkedAt.toLocaleString("zh-CN", { hour12: false }),
+          entry.ip || "—",
+          entry.campus ? "是" : "否",
+          modeLabel(entry.mode),
+          remark,
+        ]) {
+          const cell = document.createElement("td");
+          cell.textContent = text;
+          row.append(cell);
+        }
+        body.append(row);
+      }
+      table.append(body);
+      historyList.append(table);
+    }
+
+    function render(result: AccessResult & { checkedAt: string }) {
+      latest = result;
+      const enforced = result.mode === "enforced";
+      const tone = enforced ? (result.campus ? "ok" : "blocked") : result.campus ? "ok" : "neutral";
+      badge.dataset.tone = tone;
+      badge.textContent = enforced
+        ? (result.campus ? "校园网 · 可以下载" : "非校园网 · 无法下载文件")
+        : (result.campus ? "校园网" : "非校园网");
+      statusDetail.textContent = enforced
+        ? (result.campus ? "当前网络可以下载课程资料。" : (result.message || "文件下载仅限校园网环境，请连接校园网后再试。"))
+        : "当前没有开启下载限制，任何网络都可以下载。";
+      ipField.textContent = result.ip || "—";
+      campusField.textContent = result.campus ? "是" : "否";
+      modeField.textContent = modeLabel(result.mode);
+      timeField.textContent = new Date(result.checkedAt).toLocaleString("zh-CN", { hour12: false });
+      copyButton.disabled = false;
+    }
+
+    function renderFailure(message: string) {
+      latest = null;
+      badge.dataset.tone = "error";
+      badge.textContent = "检测失败";
+      statusDetail.textContent = message;
+      copyButton.disabled = true;
+    }
+
+    async function check() {
+      if (checking) return;
+      checking = true;
+      recheckButton.disabled = true;
+      badge.dataset.tone = "pending";
+      badge.textContent = "检测中…";
+      statusDetail.textContent = "正在请求服务器判定当前网络。";
+      try {
+        const response = await fetch("/api/v1/network/access", { cache: "no-store", credentials: "same-origin" });
+        const payload = await response.json().catch(() => null);
+        if (!response.ok || payload?.code !== 0 || !payload.data) {
+          throw new Error(payload?.message || `服务器返回异常（HTTP ${response.status}）`);
+        }
+        const data = payload.data;
+        const checkedAt = new Date().toISOString();
+        const result = { checkedAt, ip: String(data.ip || ""), campus: data.campus === true, mode: data.mode === "enforced" ? "enforced" : "off", message: data.message };
+        render(result);
+        // 落到本机记录时不保留后台配置的提示文案，只留判定结果。
+        const entry: HistoryEntry = { checkedAt, ip: result.ip, campus: result.campus, mode: result.mode };
+        localStorage.setItem(HISTORY_KEY, JSON.stringify([entry, ...readHistory()].slice(0, HISTORY_LIMIT)));
+        renderHistory();
+      } catch (error) {
+        renderFailure(`${error instanceof Error ? error.message : "网络异常"} 请检查网络后重试。`);
+      } finally {
+        checking = false;
+        recheckButton.disabled = false;
+      }
+    }
+
+    recheckButton.addEventListener("click", () => { void check(); });
+    historyClear.addEventListener("click", () => {
+      try { localStorage.removeItem(HISTORY_KEY); } catch { /* 忽略 */ }
+      renderHistory();
+    });
+    copyButton.addEventListener("click", async () => {
+      if (!latest) return;
+      const lines = [
+        "NKUStudy 网络检测",
+        `时间：${new Date(latest.checkedAt).toLocaleString("zh-CN", { hour12: false })}`,
+        `出口 IP：${latest.ip || "未知"}`,
+        `是否校园网：${latest.campus ? "是" : "否"}`,
+        `下载限制：${modeLabel(latest.mode)}`,
+      ].join("｜");
+      try {
+        await navigator.clipboard.writeText(lines);
+        copyButton.textContent = "已复制";
+      } catch {
+        window.prompt("复制下面的结果：", lines);
+      }
+      window.setTimeout(() => { copyButton.textContent = "复制结果"; }, 1600);
+    });
+    window.addEventListener("online", () => { void check(); });
+
+    renderHistory();
+    void check();
+  </script>
+</Layout>

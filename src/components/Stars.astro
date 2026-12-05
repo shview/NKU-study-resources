@@ -1,0 +1,16 @@
+---
+interface Props {
+  value: number;
+  size?: "sm" | "lg";
+}
+
+const { value, size = "sm" } = Astro.props;
+// 均分按半颗星取整：4.9 显示为四颗半，4.2 显示为四颗，避免“4.9 分只有四颗星”。
+const rounded = Math.round(Math.max(0, Math.min(5, Number(value) || 0)) * 2) / 2;
+const text = `${rounded.toFixed(1)} / 5`;
+---
+
+<span class:list={["stars", { "stars-lg": size === "lg" }]} style={`--value:${rounded}`} role="img" aria-label={text} title={text}>
+  <span class="stars-track" aria-hidden="true">★★★★★</span>
+  <span class="stars-fill" aria-hidden="true"><span class="stars-track">★★★★★</span></span>
+</span>

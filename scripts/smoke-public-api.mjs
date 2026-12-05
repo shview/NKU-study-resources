@@ -73,7 +73,6 @@ export async function runPublicApiSmoke() {
     await fs.writeFile(path.join(dataDir, "notify-settings.json"), JSON.stringify({ enabled: false }));
     const snapshot = JSON.parse(await fs.readFile(path.join(projectRoot, "server", "data", "learning-compass-snapshot.json"), "utf8"));
     const sourceContent = JSON.parse(await fs.readFile(path.join(projectRoot, "content", "learning-compass.generated.json"), "utf8"));
-    const studentContent = JSON.parse(await fs.readFile(path.join(projectRoot, "content", "survival-handbook.json"), "utf8"));
     const port = await freePort();
     child = spawn(process.execPath, [path.join(projectRoot, "server", "admin-server.mjs")], {
       cwd: projectRoot, env: smokeEnvironment(directory, port), stdio: ["ignore", "pipe", "pipe"],
@@ -96,20 +95,27 @@ export async function runPublicApiSmoke() {
       assert.equal(await cached.text(), "", `${route}: 304 response must be empty`);
       return response;
     };
+    const moderatedGet = async (route) => {
+      const response = await request(route, { headers: { 'if-none-match': '"obsolete-ugc-cache"' } });
+      assert.equal(response.status, 200, `${route}: moderated data must not return 304`);
+      assert.equal(response.cache, 'no-store', `${route}: moderated data must not be cached`);
+      assert.equal(response.etag, null, `${route}: moderated data must not expose a reusable ETag`);
+      return response;
+    };
     const health = await waitForHealth(`${base}/api/v1/health`, child);
     assert.equal(health.code, 0, "Health response contract failed");
     assert.equal(health.data?.status, "ok", "Health response contract failed");
-    const courses = (await cachedGet("/api/v1/courses?page=1&page_size=20")).body;
+    const courses = (await moderatedGet("/api/v1/courses?page=1&page_size=20")).body;
     assert.equal(courses.code, 0, "Course response contract failed");
     assert.equal(courses.data?.items?.length, 1, "Course response contract failed");
-    const reviewGroups = await request("/api/v1/review-groups");
+    const reviewGroups = await moderatedGet("/api/v1/review-groups");
     assert.equal(reviewGroups.status, 200, "Review group response contract failed");
     assert.equal(reviewGroups.body.code, 0, "Review group response contract failed");
     assert.ok(Array.isArray(reviewGroups.body.data?.items), "Review group response contract failed");
-    const searchIndex = (await cachedGet("/api/v1/search-index")).body;
+    const searchIndex = (await moderatedGet("/api/v1/search-index")).body;
     assert.equal(searchIndex.code, 0, "Search index response contract failed");
     await cachedGet("/api/v1/guides?page=1&page_size=5");
-    const guides = await verifyGuideApi({ request, snapshot, sourceContent, studentContent, searchIndex: searchIndex.data });
+    const guides = await verifyGuideApi({ request, snapshot, sourceContent, searchIndex: searchIndex.data });
     const blocked = await request("/api/v1/admin-api/manifest");
     assert.equal(blocked.status, 404, "A management path was exposed under /api/v1");
     const unsupportedAuth = await request("/api/v1/auth/wechat");

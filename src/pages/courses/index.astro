@@ -22,19 +22,15 @@ const filterGroups = [
   { id: "assessment", label: "全部考核", title: "考核方式", tags: filterTags.filter((tag) => !terms.has(tag) && !courseTypes.has(tag) && assessments.has(tag)) },
 ];
 
-const coursesByTerm = courses.reduce((map, course) => {
-  const term = course.term || "未设置学期";
-  const groupMap = map.get(term) ?? new Map<string, Course[]>();
-  const termCourses = groupMap.get(course.group) ?? [];
-  termCourses.push(course);
-  groupMap.set(course.group, termCourses);
-  map.set(term, groupMap);
-  return map;
-}, new Map<string, Map<string, Course[]>>());
+const fileTotal = courses.reduce((sum, course) => sum + course.sections.reduce((inner, section) => inner + (section.files?.length ?? 0), 0), 0);
+// 列表默认按更新时间从新到旧排列（与首页「最近更新」同一口径）。没有填写更新时间的课程排在最后；
+// 更新时间相同的保持清单原有顺序。筛选选项的顺序不受影响，仍按清单原顺序生成。
+const orderedCourses = [...courses].sort((a, b) => (b.updated || "").localeCompare(a.updated || ""));
+const description = `南开大学课程资料索引：${courses.length} 门课程、${fileTotal} 个文件，按学期、课程类别与考核方式筛选，含大纲、PPT、真题与复习笔记。`;
 
 ---
 
-<Layout title="课程" eyebrow="资源索引" shellClass="course-catalog-shell" brandIcon={brandMark.src}>
+<Layout title="课程" eyebrow="资源索引" shellClass="course-catalog-shell" brandIcon={brandMark.src} description={description}>
   <section class="content course-catalog">
     <div class="catalog-search" role="search" aria-label="课程搜索">
       <label class="catalog-search-field">
@@ -84,37 +80,15 @@ const coursesByTerm = courses.reduce((map, course) => {
         <h2>课程资料</h2>
         <p id="course-result-count" role="status">{courses.length} 门课程</p>
       </div>
-      <div class="catalog-switch" role="group" aria-label="课程结果视图">
-        <button data-course-view="list" type="button" aria-pressed="true" aria-controls="course-list">列表</button>
-        <button data-course-view="tree" type="button" aria-pressed="false" aria-controls="course-tree-list">层级</button>
-      </div>
+      <p class="catalog-sort-note">按更新时间从新到旧排列</p>
     </div>
 
     <div class="course-list" id="course-list">
-      {courses.map((course) => (
+      {orderedCourses.map((course) => (
         <CatalogCard course={course} tags={visibleCourseTags(course)} />
       ))}
     </div>
 
-    <div class="course-tree-list" id="course-tree-list" hidden>
-      {Array.from(coursesByTerm).map(([term, groupMap]) => (
-        <details class="resource-section course-tree-term" open>
-          <summary>{term}</summary>
-          <div class="course-tree-body">
-            {Array.from(groupMap).map(([group, termCourses]) => (
-              <details class="resource-section course-tree-group" open>
-                <summary>{group} <span class="muted">({termCourses.length})</span></summary>
-                <div class="course-list">
-                  {termCourses.map((course) => (
-                    <CatalogCard course={course} tags={visibleCourseTags(course)} />
-                  ))}
-                </div>
-              </details>
-            ))}
-          </div>
-        </details>
-      ))}
-    </div>
 
     <div class="pagination" id="course-pagination" hidden></div>
     <div class="empty catalog-empty" id="empty-state" hidden>
@@ -124,10 +98,11 @@ const coursesByTerm = courses.reduce((map, course) => {
   </section>
 
   <script>
+    import { matchRank, searchVisibleFlags } from "../../lib/course-search.js";
+
     const pageSize = 10;
     const input = document.querySelector<HTMLInputElement>("#course-search")!;
     const listView = document.querySelector<HTMLElement>("#course-list")!;
-    const treeView = document.querySelector<HTMLElement>("#course-tree-list")!;
     const filterPanel = document.querySelector<HTMLElement>("#tag-filter")!;
     const filterToggles = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-filter-group]"));
     const filterOptions = Array.from(filterPanel.querySelectorAll<HTMLElement>("[data-filter-options]"));
@@ -139,27 +114,16 @@ const coursesByTerm = courses.reduce((map, course) => {
     const tagButtons = Array.from(filterPanel.querySelectorAll<HTMLButtonElement>("[data-tag]"));
     const removeButtons = Array.from(selection.querySelectorAll<HTMLButtonElement>("[data-remove-tag]"));
     const modeButtons = Array.from(filterPanel.querySelectorAll<HTMLButtonElement>("[data-filter-mode]"));
-    const viewButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-course-view]"));
     const listCards = Array.from(listView.querySelectorAll<HTMLElement>(".course-card"));
-    const treeCards = Array.from(treeView.querySelectorAll<HTMLElement>(".course-card"));
     const empty = document.querySelector<HTMLElement>("#empty-state")!;
     const pagination = document.querySelector<HTMLElement>("#course-pagination")!;
     const selectedTags = new Set<string>();
     let filterMode = "multi";
     let currentPage = 1;
-    let treeMode = false;
     let activeFilter: HTMLButtonElement | null = null;
 
-    function currentCards() {
-      return treeMode ? treeCards : listCards;
-    }
-
-    function inactiveCards() {
-      return treeMode ? listCards : treeCards;
-    }
-
     function activeItems() {
-      return currentCards().filter((item) => item.dataset.filtered === "true");
+      return listCards.filter((item) => item.dataset.filtered === "true");
     }
 
     function matchesTags(item: HTMLElement) {
@@ -169,35 +133,18 @@ const coursesByTerm = courses.reduce((map, course) => {
       return Array.from(selectedTags).every((tag) => tags.has(tag));
     }
 
-    function updateTreeContainers() {
-      document.querySelectorAll<HTMLElement>(".course-tree-group").forEach((group) => {
-        const hasVisible = Array.from(group.querySelectorAll<HTMLElement>(".course-card")).some((item) => !item.hidden);
-        group.hidden = !hasVisible;
-      });
-      document.querySelectorAll<HTMLElement>(".course-tree-term").forEach((term) => {
-        const hasVisible = Array.from(term.querySelectorAll<HTMLElement>(".course-tree-group")).some((group) => !group.hidden);
-        term.hidden = !hasVisible;
-      });
-    }
-
     function renderPagination() {
-      inactiveCards().forEach((item) => {
-        item.hidden = true;
-        item.dataset.filtered = "false";
-      });
-
       const items = activeItems();
       const pages = Math.max(1, Math.ceil(items.length / pageSize));
       currentPage = Math.min(currentPage, pages);
       const start = (currentPage - 1) * pageSize;
       const end = start + pageSize;
-      currentCards().forEach((item) => {
+      listCards.forEach((item) => {
         item.hidden = true;
       });
       items.forEach((item, index) => {
         item.hidden = index < start || index >= end;
       });
-      updateTreeContainers();
 
       pagination.hidden = items.length <= pageSize;
       pagination.innerHTML = "";
@@ -223,46 +170,18 @@ const coursesByTerm = courses.reduce((map, course) => {
       pagination.append(prev, label, next);
     }
 
-    // 课程搜索仅匹配课程名，分级：0=前缀连续 1=中间连续 2=按序全字(子序列,缩写如"高数")
-    // 3=部分按序(命中≥2字且≥2/3)，仅当无更优结果时兜底且封顶20条。
-    function matchRank(name: string, keyword: string) {
-      if (!keyword) return 0;
-      const at = name.indexOf(keyword);
-      if (at === 0) return 0;
-      if (at > 0) return 1;
-      if (keyword.length >= 2) {
-        let ki = 0;
-        for (let i = 0; i < name.length && ki < keyword.length; i += 1) {
-          if (name[i] === keyword[ki]) ki += 1;
-        }
-        if (ki === keyword.length) return 2;
-        let present = 0;
-        const unique = new Set(keyword);
-        for (const ch of unique) {
-          if (name.includes(ch)) present += 1;
-        }
-        if (present >= 2 && present * 3 >= unique.size * 2) return 3;
-      }
-      return null;
-    }
-
     function applyFilters() {
       const keyword = input.value.trim().toLowerCase();
       let visible = 0;
-      let partialShown = 0;
-      const ranks = new Map<HTMLElement, number | null>();
-      for (const item of currentCards()) {
-        const rank = keyword ? matchRank((item.dataset.search ?? "").toLowerCase(), keyword) : 0;
-        ranks.set(item, rank);
-      }
-      for (const item of currentCards()) {
-        const rank = ranks.get(item) ?? null;
-        const matched = keyword
-          ? rank !== null && (rank < 3 || partialShown++ < 20) && matchesTags(item)
-          : matchesTags(item);
-        item.dataset.filtered = String(matched);
-        if (matched) visible += 1;
-      }
+      // 搜索分级与“部分命中只在没有更优结果时才兜底”的规则在 lib/course-search.js；这里只负责套用标签筛选。
+      const ranks = listCards.map((item) => (keyword ? matchRank((item.dataset.search ?? "").toLowerCase(), keyword) : 0));
+      const shown = keyword
+        ? searchVisibleFlags(ranks, { eligible: (index) => matchesTags(listCards[index]) })
+        : listCards.map((item) => matchesTags(item));
+      listCards.forEach((item, index) => {
+        item.dataset.filtered = String(shown[index]);
+        if (shown[index]) visible += 1;
+      });
       currentPage = 1;
       empty.hidden = visible !== 0;
       resetSearch.hidden = !keyword && !selectedTags.size;
@@ -362,17 +281,6 @@ const coursesByTerm = courses.reduce((map, course) => {
           selectedTags.add(first);
         }
         updateSelectedTags();
-      });
-    });
-
-    viewButtons.forEach((button) => {
-      button.addEventListener("click", () => {
-        if (button.getAttribute("aria-pressed") === "true") return;
-        treeMode = button.dataset.courseView === "tree";
-        treeView.hidden = !treeMode;
-        listView.hidden = treeMode;
-        viewButtons.forEach((item) => item.setAttribute("aria-pressed", String(item === button)));
-        applyFilters();
       });
     });
 
@@ -569,7 +477,7 @@ const coursesByTerm = courses.reduce((map, course) => {
 
     .catalog-switch button[aria-pressed="true"] {
       color: #fff;
-      background: var(--catalog-selection-bg);
+      background: var(--primary);
       font-weight: 650;
     }
 
@@ -656,32 +564,7 @@ const coursesByTerm = courses.reduce((map, course) => {
   </style>
 
   <style is:global>
-    .course-catalog-shell {
-      --primary: #811ca6;
-      --primary-dark: #61177c;
-      --catalog-selection-bg: #712c98;
-      color: var(--text);
-      background: var(--bg);
-    }
-
-    :root[data-theme="dark"] .course-catalog-shell {
-      --bg: #17161d;
-      --surface: #211e28;
-      --surface-soft: #272331;
-      --text: #f3eef7;
-      --muted: #bbb2c5;
-      --line: #474052;
-      --line-soft: #393241;
-      --primary: #8a63c9;
-      --primary-dark: #c7a6f0;
-      --catalog-selection-bg: #7a50b0;
-    }
-
-    .course-catalog-shell .topbar {
-      min-height: 104px;
-      padding-block: 18px;
-    }
-
+    /* 课程页不再写死主色：统一走主题变量，后台「主题」面板的配色在这里同样生效。 */
     .course-catalog-shell .brand-mark-image {
       flex: none;
       background: transparent;
@@ -689,62 +572,7 @@ const coursesByTerm = courses.reduce((map, course) => {
 
     .course-catalog-shell .brand-mark-image img {
       display: block;
-      border-radius: 8px;
-    }
-
-    .course-catalog-shell .side-nav a.active,
-    :root[data-theme="dark"] .course-catalog-shell .side-nav a.active,
-    :root[data-theme="dark"] .course-catalog-shell .side-nav a:hover {
-      color: var(--primary-dark);
-      background: color-mix(in srgb, var(--primary) 20%, var(--surface));
-    }
-
-    :root[data-theme="dark"] .course-catalog-shell .topbar {
-      background: #2a1a47;
-    }
-
-    :root[data-theme="dark"] .course-catalog-shell .sidebar {
-      background: #1e1a26;
-    }
-
-    :root[data-theme="dark"] .course-catalog-shell .top-link,
-    :root[data-theme="dark"] .course-catalog-shell .sidebar-toggle {
-      color: var(--text);
-      border-color: #67478f;
-      background: #38235c;
-    }
-
-    :root[data-theme="dark"] .course-catalog-shell .top-link:hover,
-    :root[data-theme="dark"] .course-catalog-shell .sidebar-toggle:hover {
-      border-color: var(--primary-dark);
-      background: #47296f;
-    }
-
-    .course-catalog-shell .catalog-card.course-card:hover {
-      border-color: var(--primary-dark);
-      background: color-mix(in srgb, var(--primary-dark) 4%, var(--surface));
-    }
-
-    @media (max-width: 480px) {
-      .course-catalog-shell .brand {
-        padding: 4px 0 10px;
-      }
-
-      .course-catalog-shell .side-nav {
-        gap: 4px;
-      }
-
-      .course-catalog-shell .side-nav a {
-        gap: 4px;
-        min-height: 44px;
-        padding: 6px 4px;
-        font-size: 0.8125rem;
-      }
-
-      .course-catalog-shell .nav-icon svg {
-        width: 16px;
-        height: 16px;
-      }
+      border-radius: 10px;
     }
   </style>
 </Layout>

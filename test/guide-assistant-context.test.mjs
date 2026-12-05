@@ -66,10 +66,16 @@ test("restored multi-turn user conditions select target college and preserve doc
   assert.ok(collegeFollow.citations.some(item => item.id === "SRC-005-computer-science"));
 });
 
-test("published corpus recalls common wording and all 18 guide titles", () => {
-  const officialGuides = learningCompass.guides(new URLSearchParams("page_size=100")).items.filter(guide => guide.content_type !== "student_experience");
-  assert.equal(officialGuides.length, 18);
-  for (const guide of officialGuides) {
+test("published corpus recalls common wording and the title of every retrievable guide", () => {
+  // 「生存手册」类（student_experience）不在检索语料里：按标题识别话题只对进入语料的 18 篇指南成立。
+  const retrievable = [];
+  for (let page = 1; ; page += 1) {
+    const list = learningCompass.guides(new URLSearchParams(`page=${page}&page_size=100`));
+    retrievable.push(...list.items.filter((guide) => guide.content_type !== "student_experience"));
+    if (page * list.page_size >= list.total || page >= 50) break;
+  }
+  assert.equal(retrievable.length, 18);
+  for (const guide of retrievable) {
     const intent = resolveIntent(guide.title, [], chunks);
     assert.equal(intent.topic, guide.id, guide.title);
     assert.ok(retrieveEvidence(intent, chunks).length, guide.title);

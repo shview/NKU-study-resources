@@ -1,0 +1,24 @@
+---
+// 通用线性图标：大小和颜色跟随所在文字（见 global.css 的 .icon）。装饰性图标默认对读屏软件隐藏。
+// 多余的属性原样透传到 <svg> 上——父组件的作用域样式（data-astro-cid-*）就是靠这个生效的。
+import { ICONS, type IconName } from "../lib/icons";
+
+interface Props {
+  name: IconName;
+  class?: string;
+  /** 传入时图标带无障碍名称；默认作为装饰隐藏。 */
+  label?: string;
+}
+
+const { name, class: className, label, ...rest } = Astro.props;
+---
+
+<svg
+  class:list={["icon", className]}
+  viewBox="0 0 24 24"
+  aria-hidden={label ? undefined : "true"}
+  role={label ? "img" : undefined}
+  aria-label={label}
+  set:html={ICONS[name]}
+  {...rest}
+/>

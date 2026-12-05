@@ -3,7 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { AdminAccountsStore, ADMIN_PERMISSION_POINTS, hasAdminPermission, normalizeAdminPermissions } from "../server/admin-accounts-store.mjs";
+import Database from "better-sqlite3";
+import { AdminAccountsStore, ADMIN_PERMISSION_POINTS, PERMISSION_SPLIT_AUDIT_ACTION, hasAdminPermission, normalizeAdminPermissions } from "../server/admin-accounts-store.mjs";
 
 function tempStore() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nkustudy-accounts-"));
@@ -129,4 +130,83 @@ test("audit batches archive only at threshold and keeps the newest rows", () => 
   assert.equal(archiveCalls, 1, "archive callback fires once per batch");
   batched.close();
   store.close();
+});
+
+test("opening a pre-split database carries storage.manage over to campus-network.manage exactly once and records it in the audit log", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nkustudy-accounts-split-"));
+  const dbPath = path.join(dir, "accounts.sqlite");
+  // 拆分之前的数据库：账号只认识合并权限，也没有版本记号。
+  const before = new AdminAccountsStore({ dbPath });
+  const legacy = ADMIN_PERMISSION_POINTS.filter((item) => item !== "campus-network.manage");
+  const owner = before.create({ username: "Shview", password: "super-password-123", permissions: legacy });
+  const operator = before.create({ username: "r2ops", password: "operator-password-1", permissions: ["storage.manage"] });
+  const paused = before.create({ username: "pausedops", password: "operator-password-2", permissions: ["storage.manage"] });
+  before.updateSettings(paused.id, { enabled: false });
+  before.create({ username: "editor1", password: "editor-password-1", permissions: ["content.read", "content.edit"] });
+  before.create({ username: "viewer1", password: "viewer-password-123", permissions: ["content.read"] });
+  before.close();
+  const raw = new Database(dbPath);
+  raw.pragma("user_version = 0");
+  raw.close();
+
+  const reopened = new AdminAccountsStore({ dbPath });
+  try {
+    assert.deepEqual(reopened.getById(owner.id).permissions, ADMIN_PERMISSION_POINTS, "原来的全权限管理员仍然拥有全部权限点");
+    assert.deepEqual(reopened.getById(operator.id).permissions, ["campus-network.manage", "storage.manage"], "只有 R2 同步权限的账号补上下载限制，不多得别的");
+    assert.equal(reopened.getById(paused.id).enabled, false, "停用状态不变");
+    assert.deepEqual(reopened.getById(paused.id).permissions, ["campus-network.manage", "storage.manage"]);
+    assert.deepEqual(reopened.getById(4).permissions, ["content.edit", "content.read"], "与两个权限都无关的账号不动");
+    assert.deepEqual(reopened.getById(5).permissions, ["content.read"]);
+
+    const entries = reopened.queryAudit({ action: PERMISSION_SPLIT_AUDIT_ACTION, actionExact: true, pageSize: 50 });
+    assert.equal(entries.total, 3, "每个被补上权限的账号各有一条审计记录");
+    assert.deepEqual(entries.items.map((row) => row.target).sort(), ["Shview", "pausedops", "r2ops"]);
+    for (const row of entries.items) {
+      assert.equal(row.username, "system");
+      const detail = JSON.parse(row.detail);
+      assert.deepEqual(detail.added, ["campus-network.manage"]);
+      assert.equal(detail.before.includes("campus-network.manage"), false);
+      assert.equal(detail.before.includes("storage.manage"), true);
+      assert.equal(row.detail.includes("password"), false, "审计记录里没有任何口令材料");
+    }
+
+    // 平移只做一次：主管理员收回之后，重启不会又补回来。
+    reopened.updateSettings(operator.id, { permissions: ["storage.manage"] });
+  } finally {
+    reopened.close();
+  }
+  const again = new AdminAccountsStore({ dbPath });
+  try {
+    assert.deepEqual(again.getById(operator.id).permissions, ["storage.manage"], "被收回的权限不会在重启后重新出现");
+    assert.equal(again.getById(owner.id).permissions.includes("campus-network.manage"), true);
+    assert.equal(again.queryAudit({ action: PERMISSION_SPLIT_AUDIT_ACTION, actionExact: true }).total, 3, "不重复记录");
+  } finally {
+    again.close();
+  }
+});
+
+test("databases created after the split store permissions exactly as requested and need no carry-over", () => {
+  const { store } = tempStore();
+  const operator = store.create({ username: "r2ops", password: "operator-password-1", permissions: ["storage.manage"] });
+  assert.deepEqual(operator.permissions, ["storage.manage"], "新建的账号不会自动带上下载限制权限");
+  assert.equal(store.queryAudit({ action: PERMISSION_SPLIT_AUDIT_ACTION, actionExact: true }).total, 0, "没有账号需要平移时不写审计");
+});
+
+test("a corrupt permissions row never blocks startup; the other accounts are still carried over", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nkustudy-accounts-split-"));
+  const dbPath = path.join(dir, "accounts.sqlite");
+  const before = new AdminAccountsStore({ dbPath });
+  before.create({ username: "r2ops", password: "operator-password-1", permissions: ["storage.manage"] });
+  before.close();
+  const raw = new Database(dbPath);
+  raw.pragma("user_version = 0");
+  raw.prepare("INSERT INTO admin_accounts(username, password_hash, permissions, created_at) VALUES ('broken', 'x', 'not json', 1)").run();
+  raw.close();
+
+  const reopened = new AdminAccountsStore({ dbPath });
+  try {
+    assert.deepEqual(reopened.getByUsername("r2ops").permissions, ["campus-network.manage", "storage.manage"]);
+  } finally {
+    reopened.close();
+  }
 });

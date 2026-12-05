@@ -1,73 +1,74 @@
 ---
 import Layout from "../layouts/Layout.astro";
+import type { Course } from "../lib/resources";
 import { courses, countFiles, coursePath, formatBytes, manifest, totalSize } from "../lib/resources";
 import { readBuildData } from "../lib/runtime-data";
 import { markdownToHtml } from "../lib/markdown";
+import { approvedReviews } from "../lib/reviews";
+import { SITE_NAME } from "../lib/seo";
 
 const fileCount = courses.reduce((sum, course) => sum + countFiles(course), 0);
 const home = readBuildData("home.json");
 const size = courses.reduce((sum, course) => sum + totalSize(course), 0);
-const latest = [...courses].sort((a, b) => b.updated.localeCompare(a.updated));
+const latest = [...courses].sort((a, b) => b.updated.localeCompare(a.updated)).slice(0, 30);
+const reviewCount = approvedReviews().length;
 const blockedTag = "无固定年级";
-const visibleTag = (tag) => tag && tag !== blockedTag;
+const visibleTag = (tag: string) => tag && tag !== blockedTag;
 const globalHiddenTags = new Set(manifest.hiddenMetaTags ?? []);
-const uniqueTags = (tags) => Array.from(new Set(tags.filter(Boolean)));
-const visibleCourseTags = (course) => {
+const uniqueTags = (tags: (string | undefined)[]) => Array.from(new Set(tags.filter((tag): tag is string => Boolean(tag))));
+const visibleCourseTags = (course: Course) => {
   const hidden = new Set([...(course.hiddenMetaTags ?? []), ...globalHiddenTags]);
   return uniqueTags([course.term, course.group, course.assessment, ...(course.tags ?? [])])
     .filter((tag) => visibleTag(tag) && !hidden.has(tag));
 };
-const summaryText = (value) => String(value ?? "")
+const summaryText = (value: unknown) => String(value ?? "")
   .replace(/```[\s\S]*?```/g, " ")
   .replace(/`([^`]+)`/g, "$1")
   .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
   .replace(/[#>*_~`-]+/g, " ")
   .replace(/\s+/g, " ")
   .trim() || "待补充课程简介。";
+const announcement = String(home.announcement ?? "").trim();
+const entries = [
+  { href: "/guides/", title: "学习指南针", desc: "选课、保研、校园生活与学长经验", icon: '<circle cx="12" cy="12" r="9"/><path d="m16 8-2.5 5.5L8 16l2.5-5.5L16 8Z"/>' },
+  { href: "/reviews/", title: "课程评价", desc: `按课程查看 ${reviewCount} 条学长学姐评价`, icon: '<path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9L12 3Z"/>' },
+  { href: "/participate/", title: "参与共建", desc: "上传资料、提交评价与纠错", icon: '<path d="M12 3l1.7 5.2L19 10l-5.3 1.8L12 17l-1.7-5.2L5 10l5.3-1.8L12 3Z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15Z"/>' },
+  { href: "https://pan.nkustudy.top", title: "OpenList 网盘", desc: "按目录浏览全部资料文件", icon: '<path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h5l2 2h6A1.5 1.5 0 0 1 20 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5v-11Z"/>' },
+];
+const description = `NKUStudy 是南开大学学生共建的课程资料与课程评价导航：收录 ${courses.length} 门课程的大纲、PPT、真题与复习笔记，以及 ${reviewCount} 条课程评价和学习指南针。`;
 ---
 
-<Layout title="首页" eyebrow="NKUStudy">
+<Layout title={SITE_NAME} eyebrow="南开大学 · 学生共建" description={description}>
   <section class="content">
-    <div class="hero-note markdown-body" set:html={markdownToHtml(home.announcement)} />
+    <section class="home-hero">
+      <div>
+        <p class="home-hero-kicker">课程资料 · 课程评价 · 学习指南</p>
+        <h2>找资料、看评价，少走一点弯路</h2>
+        <p class="home-hero-lead">这里是由南开同学共同维护的课程资料库：大纲、PPT、真题与复习笔记按学期和课程类型整理；学长学姐的课程评价和学习指南针，帮你把每个选择做得更明白。</p>
+        <div class="home-hero-actions">
+          <a class="button" href="/courses/">浏览课程资料</a>
+          <a class="button secondary" href="/reviews/">查看课程评价</a>
+          <a class="button secondary" href="/guides/">学习指南针</a>
+        </div>
+      </div>
+      <dl class="home-hero-stats" aria-label="站点数据">
+        <div><dt>课程</dt><dd>{courses.length}</dd></div>
+        <div><dt>资料文件</dt><dd>{fileCount}</dd></div>
+        <div><dt>资源体量</dt><dd>{formatBytes(size)}</dd></div>
+        <div><dt>课程评价</dt><dd>{reviewCount}</dd></div>
+      </dl>
+    </section>
 
-    <div class="grid cols-3">
-      <div class="card stat">
-        <span class="stat-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4H20v15H6.5A2.5 2.5 0 0 0 4 21.5v-15Z"/><path d="M8 8h8M8 12h6"/></svg>
-        </span>
-        <div>
-          <h3>{courses.length} 门课程</h3>
-          <p>按学期和课程类型整理</p>
-        </div>
-      </div>
-      <div class="card stat">
-        <span class="stat-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h5l2 2h6A1.5 1.5 0 0 1 20 7.5v9A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5v-11Z"/></svg>
-        </span>
-        <div>
-          <h3>{fileCount} 个文件</h3>
-          <p>课程大纲、PPT、真题等</p>
-        </div>
-      </div>
-      <div class="card stat">
-        <span class="stat-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24"><path d="M12 4v10"/><path d="m8 10 4 4 4-4"/><path d="M5 18h14"/></svg>
-        </span>
-        <div>
-          <h3>{formatBytes(size)}</h3>
-          <p>已索引资源体量</p>
-        </div>
-      </div>
-    </div>
+    {announcement && <div class="hero-note markdown-body" set:html={markdownToHtml(announcement)} />}
 
-    <div class="grid" style="margin-top: 22px;">
+    <div class="home-grid">
       <section class="panel">
         <div class="panel-header">
           <h2>最近更新</h2>
         </div>
         <div class="panel-body">
           <input class="searchbar" id="home-search" type="search" placeholder="搜索最近更新的课程、分类、标签" autocomplete="off" />
-          <div class="course-list" id="home-course-list" style="margin-top: 16px;">
+          <div class="course-list" id="home-course-list" style="margin-top: 14px;">
             {latest.map((course) => (
               <a
                 class="course-card"
@@ -85,17 +86,44 @@ const summaryText = (value) => String(value ?? "")
           </div>
           <div class="pagination" id="home-pagination" hidden></div>
           <p class="empty" id="home-empty" hidden>没有找到匹配课程。</p>
+          <p class="muted" style="margin: 14px 0 0; font-size: 13px;">
+            <a href="/courses/" style="color: var(--primary); font-weight: 600;">查看全部 {courses.length} 门课程 →</a>
+          </p>
         </div>
       </section>
+
+      <aside class="home-aside" aria-label="快捷入口">
+        <section class="panel">
+          <div class="panel-header"><h2>快捷入口</h2></div>
+          <div class="panel-body">
+            {entries.map((entry) => (
+              <a class="home-entry" href={entry.href} {...(entry.href.startsWith("https://") ? { target: "_blank", rel: "noreferrer" } : {})}>
+                <span class="home-entry-mark" aria-hidden="true"><svg viewBox="0 0 24 24" set:html={entry.icon} /></span>
+                <span><strong>{entry.title}</strong><small>{entry.desc}</small></span>
+              </a>
+            ))}
+          </div>
+        </section>
+        <section class="panel">
+          <div class="panel-header"><h2>一起维护</h2></div>
+          <div class="panel-body">
+            <p style="margin: 0; color: var(--text-secondary); font-size: 13.5px; line-height: 1.75;">
+              资料由同学整理、靠大家补全。发现过期文件、缺失课程或想分享自己的笔记，都欢迎参与；服务器与存储成本由捐赠支持。
+            </p>
+            <a class="button secondary" href="/donate/" style="margin-top: 10px;">捐赠支持</a>
+          </div>
+        </section>
+      </aside>
     </div>
   </section>
 
   <script>
+    import { requireElement } from "../lib/browser-dom";
     const pageSize = 10;
-    const input = document.querySelector("#home-search");
-    const list = Array.from(document.querySelectorAll("#home-course-list .course-card"));
-    const empty = document.querySelector("#home-empty");
-    const pagination = document.querySelector("#home-pagination");
+    const input = requireElement("#home-search", HTMLInputElement);
+    const list = Array.from(document.querySelectorAll<HTMLElement>("#home-course-list .course-card"));
+    const empty = document.querySelector<HTMLElement>("#home-empty");
+    const pagination = requireElement("#home-pagination", HTMLElement);
     let currentPage = 1;
 
     function filteredItems() {
@@ -150,7 +178,7 @@ const summaryText = (value) => String(value ?? "")
       const keyword = input.value.trim().toLowerCase();
       let visible = 0;
       for (const item of list) {
-        const matched = item.dataset.search.toLowerCase().includes(keyword);
+        const matched = (item.dataset.search || "").toLowerCase().includes(keyword);
         item.dataset.filtered = String(matched);
         if (matched) visible += 1;
       }

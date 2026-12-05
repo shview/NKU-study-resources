@@ -1,17 +1,21 @@
 import { SnapshotGate, captureRuntime, saveEncryptedBackup, verifiedUpload } from "./runtime-backup.mjs";
+import { AccountDeletionService } from "./account-deletion-service.mjs";
+import { initializeRuntimeDeletionLedger, openRuntimeDeletionLedger, readRuntimeDeletionBinding } from "./deletion-ledger.mjs";
 import { uploadPrivateR2Backup } from "./backup-r2.mjs";
 import { createOpsAlerts } from "./ops-alerts.mjs";
-import { queryAuditMetadata, contentChanges, stampContentActor } from "./admin-audit.mjs";
+import { queryAuditMetadata, lawResultAuditMetadata, recordLawResponseAudit } from "./admin-audit.mjs";
 import { authorizationOf, requirePhoneVerifiedUser } from "./user-identity.mjs";
-import { createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { PassThrough } from "node:stream";
 import fs from "node:fs";
 import path from "node:path";
 import Busboy from "busboy";
-import { CopyObjectCommand, DeleteObjectsCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { CopyObjectCommand, DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { AtomicJsonStore, drainJsonWrites } from "./atomic-json-store.mjs";
+import { CommunitySupportReviewStore } from "./community-support-review-store.mjs";
+import { createCommunitySupportRuntime } from "./community-support-runtime.mjs";
 import { syncCourseResponse } from "./admin-response.mjs";
 import { AdminAccountsStore, ADMIN_PERMISSION_POINTS, ADMIN_ROLE_PRESETS, hasAdminPermission } from "./admin-accounts-store.mjs";
 import { AdminSessionStore } from "./admin-session-store.mjs";
@@ -23,6 +27,7 @@ import { PersistentRateLimiter } from "./persistent-rate-limiter.mjs";
 import { createPublicApiHandler, decodePathPart, USER_EVENT_ACTIONS } from "./public-api-router.mjs";
 import { PublicApiError } from "./public-api-errors.mjs";
 import { PublicApiService } from "./public-api-service.mjs";
+import { CAMPUS_NETWORK_FILENAME, CampusNetworkStore, createCampusNetworkRuntime, handleCampusNetworkAdmin } from "./campus-network.mjs";
 import { runtimeJsonFingerprint } from "./snapshot-cache.mjs";
 import { MpAuthService } from "./mp-auth-service.mjs";
 import { createDefaultLearningCompassService } from "./learning-compass-service.mjs";
@@ -42,41 +47,56 @@ import {
   validateContentImage,
 } from "./content-images.mjs";
 import { AiProviderStore } from "./ai-provider-store.mjs";
+import { aiSettingsWriteRequest } from "./ai-provider-config.mjs";
 import { buildCatalogCourseImports } from "./catalog-import.mjs";
 import { ServiceAuthStore } from "./service-auth-store.mjs";
 import { MpFavoritesService } from "./mp-favorites-service.mjs";
 import { CourseCatalogService } from "./course-catalog-service.mjs";
 import softwareTeachingRoster from "./data/software-teaching-2026-autumn.json" with { type: "json" };
 import { FeishuNotifyService } from "./feishu-notify-service.mjs";
-import { readJsonBody } from "./read-json-body.mjs";
+import { readJsonBody, readPublicJsonBody } from "./read-json-body.mjs";
 import { compareManifestWithDiscovery, mergeCourseR2Discovery, mergeR2Discoveries } from "./r2-sync-merge.mjs";
 import { assertR2CleanupSafety, planR2ManifestMutation, planR2ObjectCopies, strictR2BasePath, strictR2Path } from "./r2-mutation-plan.mjs";
 import { publishAfterR2Prepare, R2MutationQueue, runExclusiveR2Mutation, runSerializedR2Mutation } from "./r2-transaction.mjs";
 import { ReviewSubmissionService } from "./review-submission-service.mjs";
 import { preflightProductionRuntime, projectRoot, runtimeDataPathMap } from "./runtime-config.mjs";
+import { defaultWatermark, normalizeWatermark } from "./watermark-settings.mjs";
+import { defaultAdminGuide, normalizeAdminGuide } from "./admin-guide-model.mjs";
+import { defaultAnnouncements, normalizeAnnouncements } from "./announcements-model.mjs";
+import { defaultMpAnnouncements, normalizeMpAnnouncements } from "./mp-announcements-model.mjs";
+import { containsDataUri } from "./data-uri.mjs";
+import { defaultCampusMapPage, normalizeCampusMapPage } from "./campus-map-page-model.mjs";
 import { DEFAULT_DONATE_CONTENT } from "./default-donate.mjs";
 import { DonatePayStore } from "./donate-pay-store.mjs";
 import { DonateOrderStore } from "./donate-order-store.mjs";
+import { DonateOrderAutoCloser } from "./donate-order-auto-close.mjs";
 import { decryptAes256Gcm, verifyNotifySignature } from "./wxpay-v3.mjs";
-import { appendDonateRecord, normalizeRecords } from "./donate-records.mjs";
+import { appendDonateRecord, normalizeStoredRecords } from "./donate-records.mjs";
+import { preserveDonationIdentity } from "./donation-identity-policy.mjs";
 import { UserSecurityLogStore } from "./user-security-log-store.mjs";
 import { LawEnforcementLogStore } from "./law-enforcement-store.mjs";
-import { DEFAULT_PRIVACY_CONTENT } from "./default-privacy.mjs";
+import { createLawQueryService } from "./law-query-service.mjs";
+import { DEFAULT_PRIVACY_CONTENT, effectivePrivacyDocument } from "./default-privacy.mjs";
 import { createWechatPhoneVerifier, maskPhone } from "./wechat-phone.mjs";
 import { createWxacodeService } from "./wxacode-service.mjs";
 import { createWebLoginService } from "./web-login-service.mjs";
 import { AvatarStore } from "./avatar-store.mjs";
-import { createAvatarService, AVATAR_MAX_BYTES } from "./avatar-service.mjs";
+import { createAvatarService, cleanupUserAvatars, AVATAR_MAX_BYTES } from "./avatar-service.mjs";
 import { createWechatImageModeration } from "./wechat-image-moderation.mjs";
 import sharp from "sharp";
+import { readBodyBytes as readSiteIconBody, readSiteIconFile, writeSiteIconAssets, removeSiteIconAssets } from "./site-icon-service.mjs";
+import { readThemeSettings, normalizeThemeSettings, generateThemeCss, themeSettingsPath } from "./theme-service.mjs";
 import { StaticReleasePublisher } from "./static-release-publisher.mjs";
+import { createIndexNowChanges, createIndexNowNotifier } from "./indexnow-notify.mjs";
+import { normalizeFeedbackDocument, normalizeReviewsDocument, isFeedbackPublicEligible, isReviewPublicEligible, newFeedbackModerationFields, PRIVATE_REPORT_TYPES } from "./moderation-model.mjs";
+import { ModerationService } from "./moderation-service.mjs";
 
 const root = projectRoot;
 const runtime = preflightProductionRuntime();
 trustedProxyRules(process.env);
 const dataDir = runtime.dataDir;
 const runtimeDataPaths = runtimeDataPathMap();
-const jsonStore = new AtomicJsonStore({ allowedRoot: dataDir });
+const jsonStore = new CommunitySupportReviewStore({ allowedRoot: dataDir, reviewsFilePath: runtimeDataPaths.reviews });
 const {
   manifest: manifestPath,
   reviews: reviewsPath,
@@ -89,6 +109,11 @@ const {
   participate: participatePath,
   links: linksPath,
   footer: footerPath,
+  watermark: watermarkPath,
+  adminGuide: adminGuidePath,
+  announcements: announcementsPath,
+  mpAnnouncements: mpAnnouncementsPath,
+  campusMapPage: campusMapPagePath,
   editorSettings: editorSettingsPath,
   visitStats: visitStatsPath,
   backupSettings: backupSettingsPath,
@@ -102,6 +127,9 @@ const staticReleasePublisher = new StaticReleasePublisher({
   releaseRoot: runtime.publicReleasesDir,
   distDir,
 });
+// IndexNow：静态发布后通知搜索引擎重新抓取受影响页面；未配置 INDEXNOW_KEY 时停用。
+const indexNowNotifier = createIndexNowNotifier({ key: process.env.INDEXNOW_KEY, origin: process.env.ADMIN_ORIGIN });
+const indexNowChanges = createIndexNowChanges({ readDataFile: (name) => jsonStore.readSync(path.join(dataDir, name)) });
 const host = process.env.ADMIN_HOST || "127.0.0.1";
 const port = Number(process.env.ADMIN_PORT || 8787);
 const adminOrigin = String(process.env.ADMIN_ORIGIN || (process.env.NODE_ENV === "production" ? "" : `http://${host}:${port}`)).replace(/\/+$/, "");
@@ -213,6 +241,7 @@ const reviewSubmissionService = new ReviewSubmissionService({
   consumeAttempt: (ip) => consumeLayeredAttempt("review-attempt", ip, { perIp: 30, global: 1_000 }),
   consumeSubmission: checkReviewRate,
   actorHash: ipHash,
+  assertActiveUser: (userId) => mpAuthService.assertActiveUser(userId),
   nowIso,
   today,
   validateCourseTitle: (courseTitle) => {
@@ -247,7 +276,14 @@ setInterval(() => {
     try { store.maintain(); } catch (error) { store.writer.fail(error, "maintenance"); }
   }
 }, 24 * 3600 * 1000).unref();
-const donateOrderStore = new DonateOrderStore({ dbPath: runtime.stateDbPath });
+const donateOrderStore = new DonateOrderStore({ dbPath: runtime.stateDbPath, assertActiveUser: (id) => mpAuthService.assertActiveUser(id) });
+// 未付订单自动关单：启动后延迟 15 秒首跑、此后每 60 秒一轮；每处理一个订单前进入备份快照门，
+// 正在制作一致性备份或进程退出中则本轮跳过。未配置商户时不发请求、不写日志。
+const donateOrderCloser = new DonateOrderAutoCloser({
+  orderStore: donateOrderStore,
+  payStore: donatePayStore,
+  enterExclusive: () => (shuttingDown || snapshotGate.locked ? null : snapshotGate.enter()),
+});
 const catalogPath2 = path.join(dataDir, "catalog.json");
 const courseCatalog = new CourseCatalogService({
   catalogPath: catalogPath2,
@@ -258,11 +294,33 @@ const mpAuthService = new MpAuthService({
   appid: process.env.WECHAT_APPID || "",
   secret: process.env.WECHAT_APPSECRET || "",
 });
+let deletionService = null;
+let deletionLedger = null;
+const deletionBinding = readRuntimeDeletionBinding(mpAuthService.db);
+const deletionDirectory = process.env.DELETION_LEDGER_DIR || (process.env.NODE_ENV !== "production"
+  ? path.join(path.dirname(dataDir), `.${path.basename(dataDir)}-deletion-ledger`) : "");
+if (deletionBinding && !deletionDirectory) throw new Error("DELETION_LEDGER_DIR is required for an initialized account lifecycle.");
+if (deletionDirectory) {
+  deletionLedger = !deletionBinding && process.env.NODE_ENV !== "production"
+    ? initializeRuntimeDeletionLedger({ db: mpAuthService.db, dataDir, directory: deletionDirectory })
+    : openRuntimeDeletionLedger({ db: mpAuthService.db, dataDir, directory: deletionDirectory });
+  mpAuthService.isDeletionPending = (id) => deletionLedger.entries().some(entry => entry.userId === Number(id));
+}
+const lawQueryService = createLawQueryService({ db: mpAuthService.db, readReviews, readFeedback, securityLogStore, accountsStore });
 const mpFavoritesService = new MpFavoritesService({
   dbPath: runtime.stateDbPath,
+  assertActiveUser: (userId) => mpAuthService.assertActiveUser(userId),
   readManifest: () => cleanManifestResources(jsonStore.readSync(manifestPath)),
 });
 const learningCompassService = createDefaultLearningCompassService();
+const communitySupport = createCommunitySupportRuntime({
+  db: mpAuthService.db, store: jsonStore, reviewsPath, readReviews,
+  assertActiveUser: (id) => mpAuthService.assertActiveUser(id),
+  readManifest: () => cleanManifestResources(jsonStore.readSync(manifestPath)),
+  learningCompass: learningCompassService,
+  publicResourceOrigin: process.env.PUBLIC_RESOURCE_ORIGIN || "https://resources.nkustudy.top",
+  onError: () => console.error("Community support unavailable; existing website remains enabled."),
+});
 const aiProviderStore = new AiProviderStore({ store: jsonStore, filePath: path.join(dataDir, "ai-provider-settings.json") });
 const guideAssistantQwen = createQwenProviderFromSettings(() => aiProviderStore.runtime());
 const loggedGuideAssistantQwen = async (messages, options = {}) => {
@@ -301,6 +359,9 @@ const guideAssistantService = createGuideAssistantService({
     }).allowed;
   },
 });
+// 校园网下载限制：配置存于 DATA_DIR/campus-network.json（缺省即 mode: off），客户端 IP 沿用可信代理解析。
+const campusNetworkStore = new CampusNetworkStore({ store: jsonStore, filePath: path.join(dataDir, CAMPUS_NETWORK_FILENAME) });
+const campusNetwork = createCampusNetworkRuntime({ store: campusNetworkStore, env: process.env });
 const publicApiService = new PublicApiService({
   readAbout: () => jsonStore.readSync(aboutPath),
   readDonate: () => readDonate(),
@@ -316,12 +377,15 @@ const publicApiService = new PublicApiService({
   guideAssistant: guideAssistantService,
   readVisitStats: readVisitStats,
   readFeedback: () => readFeedback(),
+  readMpAnnouncements: () => jsonStore.readSync(mpAnnouncementsPath),
   courseCatalog,
   teachingRoster: softwareTeachingRoster,
   reviewSubmissionService,
   publicResourceOrigin: process.env.PUBLIC_RESOURCE_ORIGIN || "https://resources.nkustudy.top",
   guideCorrectionUrl: process.env.PUBLIC_GUIDE_CORRECTION_URL || "https://nkustudy.top/feedback",
   assertMpAuthAttempt: (ip) => consumeLayeredAttempt("mp-auth-attempt", ip, { perIp: 10, global: 240 }),
+  // 校园网用户多经少量 NAT 出口访问，单 IP 额度需容纳多人共享；全局额度用于防止被当成签名放大器。
+  assertDownloadUrlAttempt: (ip) => consumeLayeredAttempt("resource-download-url", ip, { perIp: 300, global: 3_000 }),
   mpAuthService,
   serviceRateLimiter: rateLimiter,
 });
@@ -389,7 +453,7 @@ async function notifyModerators(payload = {}) {
   if (!result.sent) console.warn(`Feishu notify skipped: ${result.reason || "all bots failed"}`);
   return result;
 }
-const readPublicBody = (req) => readJsonBody(req, { rejectReplacementCharacters: true });
+const readPublicBody = readPublicJsonBody;
 
 const serviceAuthStore = new ServiceAuthStore({ store: jsonStore, filePath: path.join(dataDir, "service-keys.json") });
 const consumeServiceQuota = (caller) => {
@@ -406,21 +470,30 @@ const webLoginTickets = createWebLoginService();
 const avatarStore = new AvatarStore({ dbPath: runtime.stateDbPath });
 const wechatImageModeration = createWechatImageModeration({ appid: process.env.WECHAT_APPID || "", secret: process.env.WECHAT_APPSECRET || "" });
 const avatarPublicRoot = `${String(process.env.PUBLIC_RESOURCE_ORIGIN || "https://resources.nkustudy.top").replace(/\/+$/, "")}/avatars/`;
+const deleteAvatarObject = r2Client && r2Bucket ? async (key) => {
+  await r2Client.send(new DeleteObjectCommand({ Bucket: r2Bucket, Key: key }), { abortSignal: AbortSignal.timeout(30_000) });
+} : null;
 let avatarService = null;
 if (r2Client && r2Bucket && wechatImageModeration.configured) {
   avatarService = createAvatarService({
     store: avatarStore,
     moderation: wechatImageModeration,
     putObject: async (key, buffer) => {
-      await r2Client.send(new PutObjectCommand({ Bucket: r2Bucket, Key: key, Body: buffer, ContentType: "image/jpeg", CacheControl: "public, max-age=31536000, immutable" }));
+      await r2Client.send(new PutObjectCommand({ Bucket: r2Bucket, Key: key, Body: buffer, ContentType: "image/jpeg", CacheControl: "no-store" }), { abortSignal: AbortSignal.timeout(30_000) });
     },
-    deleteObject: async (key) => {
-      await r2Client.send(new DeleteObjectCommand({ Bucket: r2Bucket, Key: key }));
-    },
+    deleteObject: deleteAvatarObject,
+    assertActiveUser: (id) => mpAuthService.assertActiveUser(id),
     publicRoot: avatarPublicRoot,
     rateLimiter,
     sharpImpl: sharp,
   });
+}
+if (deletionLedger) {
+  deletionService = new AccountDeletionService({ auth: mpAuthService, ledger: deletionLedger, store: jsonStore,
+    dataDir, tickets: webLoginTickets, orders: donateOrderStore, communitySupport,
+    cleanupAvatars: (userId) => avatarService ? avatarService.deleteForUser(userId)
+      : cleanupUserAvatars({ store: avatarStore, deleteObject: deleteAvatarObject, userId }),
+    invalidate: () => publicApiService.invalidateSnapshot(), audit: (event) => securityLogStore.record(event) });
 }
 
 /** 公开端头像上传的 multipart 读取：单文件字段 file，2 MiB 上限。 */
@@ -473,7 +546,8 @@ const handlePublicApi = createPublicApiHandler({
   securityLog: securityLogStore,
   phoneVerifier: wechatPhoneVerifier, service: publicApiService, mpAuthService, mpFavoritesService, serviceAuthStore, consumeServiceQuota, notify: notifyModerators, readBody: readPublicBody, clientIp,
   webLoginTickets, wxacode: wxacodeService, webLoginPagePath: "pages/login-confirm/index", wxacodeEnvVersion: process.env.WXACODE_ENV_VERSION || "release",
-  avatarService, avatarStore, readAvatarUpload: readAvatarUpload });
+  avatarService, avatarStore, deletionService, readAvatarUpload: readAvatarUpload, communitySupport, campusNetwork,
+  readCommunitySupportBody: (req) => readJsonBody(req, { maxBytes: 4096, rejectReplacementCharacters: true, destroyOnLimit: false }) });
 
 function json(res, status, data) {
   res.__recordSubmissionAudit?.(status);
@@ -753,7 +827,9 @@ async function webdavRequest(dest, method, relativePath, options = {}) {
 }
 
 async function testWebdavDestination(dest) {
-  if (!dest?.url) throw new Error("WebDAV URL is required.");
+  // 连接测试的结果一律作为普通结果返回（路由按 ok 与否回 200 / 400）：地址缺失、网络不通、超时都是“测试未通过”，
+  // 不是服务器错误，不应落到 500 和错误告警里。
+  if (!dest?.url) return { ok: false, error: "WebDAV URL is required." };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15000);
   try {
@@ -771,6 +847,8 @@ async function testWebdavDestination(dest) {
       statusText: response.statusText,
       message: ok ? "WebDAV 连接正常。" : `WebDAV 返回 ${response.status} ${response.statusText || ""}`.trim(),
     };
+  } catch (error) {
+    return { ok: false, error: error?.name === "AbortError" ? "WebDAV 连接超时（15 秒）。" : `WebDAV 连接失败：${error?.cause?.code || error?.message || error}` };
   } finally {
     clearTimeout(timer);
   }
@@ -788,7 +866,7 @@ async function ensureWebdavDirs(dest, relativePath) {
   }
 }
 
-async function createCompleteBackup() {
+async function createCompleteBackup({ includeServerConfig = true } = {}) {
   const password = readBackupSecrets().encryptionPassword;
   if (!password || password.length < 16) throw Object.assign(new Error("请先设置至少16位备份加密口令。"), { statusCode: 503 });
   return snapshotGate.capture(async () => {
@@ -796,57 +874,121 @@ async function createCompleteBackup() {
     await drainJsonWrites();
     const extraFiles = { "admin-secret": secretPath };
     if (fs.existsSync(backupSecretPath)) extraFiles["backup-secrets.json"] = backupSecretPath;
-    if (process.env.NODE_ENV === "production") {
+    if (process.env.NODE_ENV === "production" && includeServerConfig) {
       extraFiles["admin.env"] = process.env.BACKUP_ENV_FILE || "/etc/nkustudy/admin.env";
       extraFiles["Caddyfile"] = process.env.BACKUP_CADDY_FILE || "/etc/caddy/Caddyfile";
       extraFiles["nkustudy-admin.service"] = process.env.BACKUP_SERVICE_FILE || "/etc/systemd/system/nkustudy-admin.service";
     }
-    const snapshot = captureRuntime({ db: accountsStore.db, dataDir, extraFiles,
+    const snapshot = captureRuntime({ db: accountsStore.db, dataDir, extraFiles, deletionLedger,
       requiredFiles: ["manifest.json", "about.json", "home.json", "participate.json", "links.json", "footer.json", "reviews.json", "feedback.json", "visit-stats.json", "editor-settings.json", "backup-settings.json"] });
     return saveEncryptedBackup({ snapshot, password, directory: path.join(dataDir, "private-backups") });
   });
 }
 
-async function runBackupJob({ manual = false } = {}) {
+const courseFileSyncLedgerPath = path.join(dataDir, "course-file-sync.json");
+
+function readCourseFileSyncLedger() {
+  try {
+    const data = JSON.parse(fs.readFileSync(courseFileSyncLedgerPath, "utf8"));
+    if (data && typeof data === "object" && Array.isArray(data.destinations) === false && typeof data.destinations === "object" && data.destinations) return data;
+  } catch { /* missing or invalid ledger starts empty */ }
+  return { version: 1, updated: today(), destinations: {} };
+}
+
+async function writeCourseFileSyncLedger(ledger) {
+  await backupSecretStore.write(courseFileSyncLedgerPath, { ...ledger, updated: today() }, { mode: 0o600 });
+}
+
+// Incremental course-file sync: skip objects whose R2 size+etag already matches
+// the per-destination ledger, upload and read-back the rest, then persist.
+async function syncCourseFilesToWebdav(dest) {
+  if (!r2Client || !r2Bucket) throw new Error("Course object backup requested without source configuration");
+  const ledger = readCourseFileSyncLedger();
+  const known = ledger.destinations[dest.id] && typeof ledger.destinations[dest.id] === "object" ? ledger.destinations[dest.id] : {};
+  const objects = (await listR2Objects(`${r2Prefix}/`)).filter(item => item.Key && !isOpenListPlaceholder(item.Key));
+  const stats = { total: objects.length, uploaded: 0, skipped: 0 };
+  const next = {};
+  for (const object of objects) {
+    const fingerprint = { size: object.Size ?? 0, etag: String(object.ETag || "").replace(/^"|"$/g, "") };
+    next[object.Key] = fingerprint;
+    const previous = known[object.Key];
+    if (previous && previous.size === fingerprint.size && previous.etag === fingerprint.etag) {
+      stats.skipped++;
+      continue;
+    }
+    const remote = await r2Client.send(new GetObjectCommand({ Bucket: r2Bucket, Key: object.Key }));
+    const bytes = Buffer.from(await remote.Body.transformToByteArray());
+    const relative = `course-files/${object.Key}`;
+    await verifiedUpload(bytes, {
+      put: async value => { await ensureWebdavDirs(dest, relative); const result = await webdavRequest(dest, "PUT", relative, { body: value }); if (!result.ok) throw new Error("Course upload failed"); },
+      get: async () => { const result = await webdavRequest(dest, "GET", relative); if (!result.ok) throw new Error("Course readback failed"); return Buffer.from(await result.arrayBuffer()); },
+    });
+    stats.uploaded++;
+  }
+  ledger.destinations[dest.id] = next;
+  await writeCourseFileSyncLedger(ledger);
+  return stats;
+}
+
+function normalizeBackupParts(parts, settings) {
+  // Manual runs may pass a one-shot { parts } override; scheduled runs use stored settings.
+  const source = parts && typeof parts === "object" ? parts : {};
+  const pick = (value, fallback) => (typeof value === "boolean" ? value : fallback);
+  const effective = {
+    siteData: pick(source.siteData, settings.includeSiteData !== false),
+    serverConfig: pick(source.serverConfig, settings.includeServerConfig !== false),
+    courseFiles: pick(source.courseFiles, settings.includeCourseFiles !== false),
+  };
+  if (!effective.siteData && !effective.courseFiles) {
+    const error = new Error("至少选择一项备份内容。");
+    error.statusCode = 400;
+    error.code = "BACKUP_PARTS_REQUIRED";
+    throw error;
+  }
+  return effective;
+}
+
+async function runBackupJob({ manual = false, parts = null } = {}) {
   if (backupRunning) return { ok: false, complete: false, code: "BACKUP_BUSY", error: "Backup is already running." };
   backupRunning = true;
   const summary = { ok: false, complete: false, manual, startedAt: nowIso(), r2: [], webdav: [], errors: [], error: "" };
   try {
     const settings = readBackupSettings();
-    const backup = await createCompleteBackup();
-    summary.local = { filename: path.basename(backup.file), sha256: backup.sha256, verified: true };
-    const name = path.basename(backup.file);
-    if (settings.r2DataBackup) {
-      summary.r2.push(await uploadPrivateR2Backup({ bytes: backup.bytes, filename: name }));
-    }
-    if (settings.webdavEnabled) {
+    const effectiveParts = normalizeBackupParts(parts, settings);
+    summary.parts = effectiveParts;
+    let backup = null;
+    if (effectiveParts.siteData) {
+      backup = await createCompleteBackup({ includeServerConfig: effectiveParts.serverConfig });
+      summary.local = { filename: path.basename(backup.file), sha256: backup.sha256, verified: true };
+      const name = path.basename(backup.file);
+      if (settings.r2DataBackup) {
+        summary.r2.push(await uploadPrivateR2Backup({ bytes: backup.bytes, filename: name }));
+      }
+      if (settings.webdavEnabled) {
+        const destinations = (settings.destinations || []).filter(dest => dest.enabled !== false && dest.url);
+        if (!destinations.length) summary.errors.push("WebDAV enabled without a destination");
+        for (const dest of destinations) {
+          const entry = { id: dest.id, verified: false };
+          try {
+            const relative = `runtime-backups/${name}`;
+            await verifiedUpload(backup.bytes, {
+              put: async bytes => { await ensureWebdavDirs(dest, relative); const result = await webdavRequest(dest, "PUT", relative, { body: bytes, signal: AbortSignal.timeout(30000) }); if (!result.ok) throw new Error(`WebDAV PUT ${result.status}`); },
+              get: async () => { const result = await webdavRequest(dest, "GET", relative, { signal: AbortSignal.timeout(30000) }); if (!result.ok) throw new Error(`WebDAV GET ${result.status}`); return Buffer.from(await result.arrayBuffer()); },
+            });
+            entry.verified = true;
+            if (effectiveParts.courseFiles) entry.courseFiles = await syncCourseFilesToWebdav(dest);
+          } catch { summary.errors.push(`WebDAV destination ${dest.id}: upload/readback failed`); }
+          summary.webdav.push(entry);
+        }
+      }
+    } else if (effectiveParts.courseFiles && settings.webdavEnabled) {
       const destinations = (settings.destinations || []).filter(dest => dest.enabled !== false && dest.url);
       if (!destinations.length) summary.errors.push("WebDAV enabled without a destination");
       for (const dest of destinations) {
-        const entry = { id: dest.id, verified: false };
+        const entry = { id: dest.id, verified: true, runtimeSkipped: true };
         try {
-          const relative = `runtime-backups/${name}`;
-          await verifiedUpload(backup.bytes, {
-            put: async bytes => { await ensureWebdavDirs(dest, relative); const result = await webdavRequest(dest, "PUT", relative, { body: bytes, signal: AbortSignal.timeout(30000) }); if (!result.ok) throw new Error(`WebDAV PUT ${result.status}`); },
-            get: async () => { const result = await webdavRequest(dest, "GET", relative, { signal: AbortSignal.timeout(30000) }); if (!result.ok) throw new Error(`WebDAV GET ${result.status}`); return Buffer.from(await result.arrayBuffer()); },
-          });
-          entry.verified = true;
-          if (settings.includeCourseFiles) {
-            if (!r2Client || !r2Bucket) throw new Error("Course object backup requested without source configuration");
-            const objects = (await listR2Objects(`${r2Prefix}/`)).filter(item => item.Key && !isOpenListPlaceholder(item.Key));
-            entry.courseFiles = { verified: 0 };
-            for (const object of objects) {
-              const remote = await r2Client.send(new GetObjectCommand({ Bucket: r2Bucket, Key: object.Key }));
-              const bytes = Buffer.from(await remote.Body.transformToByteArray());
-              const relative = `course-files/${object.Key}`;
-              await verifiedUpload(bytes, {
-                put: async value => { await ensureWebdavDirs(dest, relative); const result = await webdavRequest(dest, "PUT", relative, { body: value }); if (!result.ok) throw new Error("Course upload failed"); },
-                get: async () => { const result = await webdavRequest(dest, "GET", relative); if (!result.ok) throw new Error("Course readback failed"); return Buffer.from(await result.arrayBuffer()); },
-              });
-              entry.courseFiles.verified++;
-            }
-          }
-        } catch { summary.errors.push(`WebDAV destination ${dest.id}: upload/readback failed`); }
+          entry.courseFiles = await syncCourseFilesToWebdav(dest);
+        } catch { entry.verified = false; summary.errors.push(`WebDAV destination ${dest.id}: course sync failed`); }
         summary.webdav.push(entry);
       }
     }
@@ -898,7 +1040,7 @@ async function runDailyDigest() {
   const newReviews = (reviewData.reviews || []).filter((review) => String(review.createdAt || "").slice(0, 10) === day).length;
   const pendingReviews = (reviewData.reviews || []).filter((review) => String(review.status || "pending") === "pending" && !review.hidden).length;
   const newFeedback = (feedbackData.items || []).filter((item) => String(item.createdAt || "").slice(0, 10) === day).length;
-  const openFeedback = (feedbackData.items || []).filter((item) => !item.hidden && String(item.status || "open") === "open").length;
+  const openFeedback = (feedbackData.items || []).filter((item) => !item.hidden && ["open", "processing"].includes(item.handlingStatus || "open")).length;
   const mpOverview = mpAuthService.adminOverview({ dayStartMs: Date.parse(`${day}T00:00:00+08:00`) });
   lastDigestDate = beijingDay;
   await feishuNotify.broadcast({
@@ -981,14 +1123,14 @@ function attachAdminAudit(req, res, url) {
     if (!recorded) {
       recorded = true;
       const actor = req.__adminAccount?.username || base.username;
-      const detail = JSON.stringify({ outcome: status >= 500 ? "error" : status >= 400 ? "rejected" : "ok", ...event.summary });
-      accountsStore.audit({ ...base, username: actor, action: event.action, status, target: event.target, detail, eventId: event.eventId });
-      for (const change of event.changes || []) accountsStore.audit({ ...base, eventId: change.eventId, username: actor, action: `content.${change.operation}`, status,
-        target: `${event.objectType}:${change.id}`, detail: JSON.stringify({ request: event.eventId, applied: status < 400, fields: change.fields, states: change.states }) });
       if (["/admin-api/law-query", "/admin-api/law-export"].includes(url.pathname)) {
-        const metadata = queryAuditMetadata(url, secret);
-        lawLogStore.record({ queriedBy: actor, queryType: metadata.scope, queryValue: event.target || `hash:${metadata.criteriaHash}`,
-          exported: url.pathname.endsWith("export"), resultSummary: `status=${status} ${detail}` });
+        recordLawResponseAudit({ accountsStore, lawLogStore, base, event, actor, status,
+          queryType: event.summary.scope, exported: url.pathname.endsWith("export") });
+      } else {
+        const detail = JSON.stringify({ outcome: status >= 500 ? "error" : status >= 400 ? "rejected" : "ok", ...event.summary });
+        accountsStore.audit({ ...base, username: actor, action: event.action, status, target: event.target, detail, eventId: event.eventId });
+        for (const change of event.changes || []) accountsStore.audit({ ...base, eventId: change.eventId, username: actor, action: `content.${change.operation}`, status,
+          target: `${event.objectType}:${change.id}`, detail: JSON.stringify({ request: event.eventId, applied: status < 400, fields: change.fields, states: change.states }) });
       }
     }
     return writeHead(status, ...args);
@@ -1039,10 +1181,10 @@ function requirePhoneVerifiedUgcUser(req, res, ip) {
 function attachSubmissionAudit(req, res, url) {
   const method = req.method;
   const pathname = url.pathname;
-  if (method !== "POST" || !["/review-api/submit", "/feedback-api/submit"].includes(pathname)) return;
+  if (method !== "POST" || !["/review-api/submit", "/feedback-api/submit", "/feedback-api/report"].includes(pathname)) return;
   const review = url.pathname === "/review-api/submit";
   const event = req.__userEvent = {
-    action: review ? "review.submit" : "feedback.submit",
+    action: review ? "review.submit" : pathname === "/feedback-api/report" ? "report.submit" : "feedback.submit",
     userId: mpAuthService.auditUserId(authorizationOf(req)),
     targetType: review ? "review" : "feedback", targetId: "", result: "ok", code: "",
   };
@@ -1194,9 +1336,10 @@ function cleanVisitPath(value) {
   if (/^\/mp\/[a-z0-9-]{1,32}$/.test(pathname)) return pathname;
   if (pathname.startsWith("/mp/")) return "/mp/other";
   pathname = pathname.replace(/\/+$/, "") || "/";
-  const fixed = new Set(["/", "/about", "/feedback", "/friends", "/participate", "/reviews", "/courses"]);
+  const fixed = new Set(["/", "/about", "/feedback", "/friends", "/participate", "/reviews", "/courses", "/map", "/guides", "/announcements", "/donate", "/privacy"]);
   if (fixed.has(pathname)) return pathname;
   if (/^\/courses\/[^/]+$/.test(pathname)) return "/courses/:id";
+  if (/^\/guides\/[^/]+$/.test(pathname)) return "/guides/:id";
   if (pathname === "/reviews/detail") return pathname;
   return "/__unknown__";
 }
@@ -1254,7 +1397,7 @@ function defaultReviews() {
       dailyLimit: 10,
       minLength: 12,
       submissionOptions: { allowCustomCourse: false, allowCustomTeacher: true },
-      announcement: "评价内容会先进入待审核。请尽量描述授课风格、作业考试情况与适合人群，避免人身攻击或泄露隐私。",
+      announcement: "评价按当前规则决定是否自动公开。请尽量描述授课风格、作业考试情况与适合人群，避免人身攻击或泄露隐私。",
       notes: "",
     },
     reviews: [],
@@ -1262,11 +1405,7 @@ function defaultReviews() {
 }
 
 function normalizeReviewData(data) {
-  const defaults = defaultReviews();
-  data = structuredClone(data || {});
-  data.rules = { ...defaults.rules, ...(data.rules || {}) };
-  data.reviews = Array.isArray(data.reviews) ? data.reviews : [];
-  return data;
+  return normalizeReviewsDocument(data, { rulesDefaults: defaultReviews().rules });
 }
 
 function readReviews() {
@@ -1284,37 +1423,20 @@ function defaultFeedback() {
       hourlyLimit: 3,
       dailyLimit: 15,
       minLength: 5,
-      notes: "默认反馈公开显示，管理员可以隐藏、搁置或标记完成。",
+      notes: "反馈处理状态与公开批准分别记录；投诉举报始终私密。",
     },
     items: [],
   };
 }
 
 function readFeedback() {
-  const defaults = defaultFeedback();
-  const data = readJsonFile(feedbackPath);
-  data.title = cleanText(data.title, 120) || defaults.title;
-  data.announcement = cleanText(data.announcement, 4000);
-  data.rules = { ...defaults.rules, ...(data.rules || {}) };
-  data.items = Array.isArray(data.items) ? data.items : [];
-  return data;
+  return normalizeFeedbackData(readJsonFile(feedbackPath));
 }
 
-function normalizeFeedbackData(data, defaults = defaultFeedback().rules) {
-  return {
-    version: Number(data.version || 1),
-    updated: today(),
-    title: cleanText(data.title, 120) || "问题与建议",
-    announcement: cleanText(data.announcement, 4000),
-    rules: {
-      submissionOpen: data.rules?.submissionOpen !== false,
-      hourlyLimit: Math.max(1, Number(data.rules?.hourlyLimit || defaults.hourlyLimit || 3)),
-      dailyLimit: Math.max(1, Number(data.rules?.dailyLimit || defaults.dailyLimit || 15)),
-      minLength: Math.max(1, Number(data.rules?.minLength || defaults.minLength || 5)),
-      notes: cleanText(data.rules?.notes ?? defaults.notes, 2000),
-    },
-    items: Array.isArray(data.items) ? data.items : [],
-  };
+function normalizeFeedbackData(data) {
+  const defaults = defaultFeedback();
+  const normalized = normalizeFeedbackDocument(data, { rulesDefaults: defaults.rules });
+  return { ...defaults, ...normalized };
 }
 
 function readAbout() {
@@ -1350,6 +1472,7 @@ function readPrivacy() {
 }
 
 function normalizePrivacy(data) {
+  data = effectivePrivacyDocument(data).document;
   return {
     title: cleanText(data.title, 120) || "隐私政策与用户协议",
     content: cleanText(data.content, 12000),
@@ -1375,7 +1498,7 @@ function normalizeDonate(data) {
     title: cleanText(data.title, 120) || '捐助支持',
     content: cleanText(data.content, 6000),
     amounts: amounts.length ? [...new Set(amounts)].sort((a, b) => a - b) : DEFAULT_DONATE_AMOUNTS,
-    records: normalizeRecords(data.records),
+    records: normalizeStoredRecords(data.records),
   };
 }
 
@@ -1527,12 +1650,15 @@ function cleanText(value, max = 2000) {
   return String(value ?? "").trim().slice(0, max);
 }
 
+// scoreExcluded：管理员标记的「不计入均分」，网页列表据此排除聚合；评价本身照常公开返回。
 function publicReview(review) {
-  return Object.fromEntries(["id", "courseTitle", "teacher", "rating", "tags", "content", "status", "hidden", "createdAt", "updatedAt", "helpfulCount"].filter((key) => Object.hasOwn(review, key)).map((key) => [key, review[key]]));
+  return Object.fromEntries(["id", "courseTitle", "teacher", "rating", "tags", "content", "status", "hidden", "scoreExcluded", "createdAt", "updatedAt", "helpfulCount"].filter((key) => Object.hasOwn(review, key)).map((key) => [key, review[key]]));
 }
 
 function publicFeedback(item) {
-  return Object.fromEntries(["id", "title", "content", "type", "status", "hidden", "createdAt", "updatedAt", "reply", "repliedAt"].filter((key) => Object.hasOwn(item, key)).map((key) => [key, item[key]]));
+  const fields = ["id", "title", "content", "type", "status", "handlingStatus", "publicationState", "hidden", "createdAt", "updatedAt"];
+  if (isFeedbackPublicEligible(item) && item.replyVisibility === "public") fields.push("reply", "repliedAt");
+  return Object.fromEntries(fields.filter((key) => Object.hasOwn(item, key)).map((key) => [key, item[key]]));
 }
 
 function visibleFeedback() {
@@ -1545,8 +1671,7 @@ function visibleFeedback() {
       minLength: Number(data.rules?.minLength || 5),
     },
     items: data.items
-    .filter((item) => item.private !== true && item.status !== "hidden" && !item.hidden)
-    .filter((item) => (item.status === "approved" || item.status === "completed") && !["report", "complaint"].includes(item.type))
+    .filter(isFeedbackPublicEligible)
     .map(publicFeedback),
   };
 }
@@ -1569,11 +1694,11 @@ function cleanManifestResources(manifest) {
 function approvedReviews() {
   const data = readReviews();
   return data.reviews
-    .filter((review) => ["approved", "通过"].includes(String(review.status || "").trim()) && !review.hidden)
+    .filter(isReviewPublicEligible)
     .map(publicReview);
 }
 
-async function handleFeedbackSubmit(req, res) {
+async function handleFeedbackSubmit(req, res, { reportOnly = false } = {}) {
   const ip = clientIp(req);
   if (!consumeLayeredAttempt("feedback-attempt", ip, { perIp: 30, global: 1_000 })) {
     json(res, 429, { ok: false, error: "请求太频繁，请稍后再试。" });
@@ -1585,12 +1710,15 @@ async function handleFeedbackSubmit(req, res) {
   const body = await readPublicBody(req);
   if (body.website) {
     Object.assign(req.__userEvent, { result: "ignored", code: "HONEYPOT" });
-    json(res, 200, { ok: true });
+    json(res, 200, { ok: true, accepted: false });
     return;
   }
 
-  const type = cleanText(body.type, 40) || "bug";
-  const isReport = type === "report" || type === "complaint";
+  // 匿名举报入口只接受两种类型：一般投诉与侵权/版权投诉；其余一律按一般投诉处理。
+  const type = reportOnly
+    ? (cleanText(body.type, 40).toLowerCase() === "infringement" ? "infringement" : "report")
+    : cleanText(body.type, 40).toLowerCase() || "bug";
+  const isReport = PRIVATE_REPORT_TYPES.includes(type);
   req.__userEvent.action = isReport ? "report.submit" : "feedback.submit";
   if (!isReport && !rules.submissionOpen) {
     json(res, 403, { ok: false, error: "反馈提交暂未开放。" });
@@ -1604,19 +1732,19 @@ async function handleFeedbackSubmit(req, res) {
     ugcUser = requirePhoneVerifiedUgcUser(req, res, ip);
     if (!ugcUser) return;
   }
+  for (const [field, max] of Object.entries({ title: 120, content: 2000, contact: 120, resourceRef: 200, reportUrl: 300, reportTarget: 120 })) {
+    if (body[field] !== undefined && (typeof body[field] !== "string" || body[field].trim().length > max)) {
+      throw new PublicApiError(400, `字段 ${field} 超出长度限制或格式无效。`, "INVALID_FEEDBACK");
+    }
+  }
   const title = cleanText(body.title, 120);
   const content = cleanText(body.content, 2000);
   const contact = cleanText(body.contact, 120);
   const resourceRef = cleanText(body.resourceRef, 200);
   const reportUrl = cleanText(body.reportUrl, 300);
   const reportTarget = cleanText(body.reportTarget, 120);
-  if (!title || content.length < Number(rules.minLength || 5)) {
+  if (!title || content.length < (isReport ? 5 : Number(rules.minLength || 5))) {
     json(res, 400, { ok: false, error: "请填写标题，并补充更完整的反馈内容。" });
-    return;
-  }
-
-  if (!checkFeedbackRate(ip, rules)) {
-    json(res, 429, { ok: false, error: "提交太频繁，请稍后再试。" });
     return;
   }
 
@@ -1628,13 +1756,25 @@ async function handleFeedbackSubmit(req, res) {
     } catch {}
     if (!guideFeedbackEnabled) {
       Object.assign(req.__userEvent, { result: "ignored", code: "GUIDE_FEEDBACK_DISABLED" });
-      json(res, 200, { ok: true });
+      json(res, 200, { ok: true, accepted: false });
       return;
     }
   }
 
   const itemId = `feedback-${Date.now()}-${randomBytes(4).toString("hex")}`;
-  await jsonStore.update(feedbackPath, (current) => {
+  await jsonStore.update(feedbackPath, (persisted) => {
+    const current = normalizeFeedbackData(persisted);
+    // Recheck after waiting for a concurrent settings/build transaction.
+    if (isReport) {
+      if (authorizationOf(req)) ugcUser = mpAuthService.requireUser(authorizationOf(req));
+    } else {
+      ugcUser = requirePhoneVerifiedUser(mpAuthService, req);
+      if (current.rules.submissionOpen === false) throw new PublicApiError(403, "反馈提交暂未开放。", "SUBMISSION_CLOSED");
+      if (content.length < Number(current.rules.minLength || 5)) throw new PublicApiError(400, "请补充更完整的反馈内容。", "INVALID_FEEDBACK");
+    }
+    if (!(isReport ? checkRate("report-submit", ip, { hourlyLimit: 3, dailyLimit: 15 }, { hourlyLimit: 3, dailyLimit: 15 }) : checkFeedbackRate(ip, current.rules))) {
+      throw new PublicApiError(429, "提交太频繁，请稍后再试。", "RATE_LIMITED");
+    }
     current.items = Array.isArray(current.items) ? current.items : [];
     current.items.unshift({
       id: itemId,
@@ -1647,7 +1787,7 @@ async function handleFeedbackSubmit(req, res) {
       ...(reportTarget ? { report_target: reportTarget } : {}),
       user_id: ugcUser?.id || null,
       ...(isReport ? { private: true } : {}),
-      status: "pending",
+      ...newFeedbackModerationFields({ type, now: nowIso() }),
       hidden: false,
       createdAt: nowIso(),
       updatedAt: nowIso(),
@@ -1659,7 +1799,7 @@ async function handleFeedbackSubmit(req, res) {
   });
   Object.assign(req.__userEvent, { userId: ugcUser?.id || null, targetId: itemId, result: "pending", code: "OK" });
   Promise.resolve(notifyModerators({ type: isReport ? "report.pending" : "feedback.pending", title, feedbackType: type, content, resourceRef })).catch(() => {});
-  json(res, 200, { ok: true });
+  json(res, 200, { ok: true, accepted: true, private: isReport, receiptId: itemId, replyAvailable: Boolean(ugcUser) });
 }
 
 /** 微信支付回调：原始报文验签（支付公钥）→ AES-GCM 解密 → 幂等置 paid。 */
@@ -1687,7 +1827,8 @@ async function handleDonateNotify(req, res) {
     });
     if (!marked) return respond(500, { code: "FAIL", message: "订单不存在或金额不符" });
     try {
-      await appendDonateRecord({ store: jsonStore, filePath: donatePath, nickname: donateOrderStore.get(resource.out_trade_no)?.nickname || "", paidAtMs: Date.now() });
+      await appendDonateRecord({ store: jsonStore, filePath: donatePath, orderKey: String(resource.out_trade_no),
+        readOrder: (key) => donateOrderStore.get(key), assertActiveUser: (id) => mpAuthService.assertActiveUser(id), paidAtMs: Date.now() });
     } catch (error) {
       console.error(`[donate] append record failed: ${error.message}`);
     }
@@ -1763,7 +1904,8 @@ async function handleReviewSubmit(req, res) {
   reviewSubmissionService.assertAttempt(ip);
   const ugcUser = requirePhoneVerifiedUgcUser(req, res, ip);
   if (!ugcUser) return;
-  const result = await reviewSubmissionService.submit(await readPublicBody(req), { clientIp: ip, userAgent: req.headers["user-agent"], userId: ugcUser.id });
+  const result = await reviewSubmissionService.submit(await readPublicBody(req), { clientIp: ip, userAgent: req.headers["user-agent"], userId: ugcUser.id,
+    authorize: () => requirePhoneVerifiedUser(mpAuthService, req) });
   Object.assign(req.__userEvent, { userId: ugcUser.id, targetId: result?.reviewId || "",
     result: result?.reviewId ? (result.pending ? "pending" : "ok") : "ignored",
     code: result?.reviewId ? "OK" : "SUBMISSION_NOT_STORED" });
@@ -1777,40 +1919,40 @@ async function handleReviewSubmit(req, res) {
       pending: result.pending,
     })).catch(() => {});
   }
-  json(res, 200, { ok: true, pending: result.pending });
+  json(res, 200, { ok: true, accepted: Boolean(result.reviewId), pending: result.pending });
 }
 
-async function readReviewStore() {
-  const data = readReviews();
-  return { data, revision: manifestRevision(data) };
+function moderationService(kind, req = null) {
+  return new ModerationService({
+    store: jsonStore, filePath: kind === "reviews" ? reviewsPath : feedbackPath, kind,
+    normalize: kind === "reviews" ? normalizeReviewData : normalizeFeedbackData,
+    beforeWrite: req ? ({ changes, scope }) => recordModerationChanges(req, kind, changes, scope) : undefined,
+  });
 }
 
-async function updateReviewStore(input, expectedRevision) {
-  let revision;
-  let beforeImages = null;
-  const migrated = await migrateContentDataUris("reviews", structuredClone(input));
-  const next = migrated.data;
-  const migratedImages = migrated.migrated;
-  const data = await jsonStore.update(reviewsPath, (persisted) => {
-    const current = normalizeReviewData(persisted);
-    beforeImages = structuredClone(current);
-    const currentRevision = manifestRevision(current);
-    if (!expectedRevision) {
-      const error = new Error("expectedRevision is required; reload reviews before saving.");
-      error.statusCode = 400;
-      throw error;
-    }
-    if (expectedRevision !== currentRevision) {
-      throw new ManifestConflictError("Reviews changed after they were loaded; no changes were written. Refresh and retry.", currentRevision);
-    }
-    if (next.rules) current.rules = { ...(current.rules || {}), ...next.rules };
-    if (Array.isArray(next.reviews)) current.reviews = next.reviews;
-    current.updated = today();
-    revision = manifestRevision(current);
-    return current;
-  }, { mode: 0o600 });
-  const cleanup = beforeImages ? await cleanupOrphanContentImages("reviews", beforeImages, data) : { removed: 0 };
-  return { data, revision, ...(cleanup.warning ? { contentImageWarning: cleanup.warning } : {}), ...(migratedImages ? { migratedImages } : {}) };
+function recordModerationChanges(req, kind, changes, scope) {
+  req.__audit.changes = changes;
+  req.__audit.objectType = kind === "reviews" ? "review" : "feedback";
+  req.__audit.summary = { scope, changedItems: changes.length };
+  prepareChangeAudit(req);
+}
+
+async function updateModerationDocument(kind, req, body, { legacy = false } = {}) {
+  const service = moderationService(kind);
+  let outcome;
+  const result = await contentPublishService.publish(kind === "reviews" ? reviewsPath : feedbackPath, null, {
+    normalize: kind === "reviews" ? normalizeReviewData : normalizeFeedbackData,
+    mutate: async (current) => {
+      outcome = legacy ? service.adaptLegacyDocument(current, body, req.__adminAccount.username)
+        : service.patchSettingsDocument(current, body, req.__adminAccount.username);
+      recordModerationChanges(req, kind, outcome.result.changes || [], outcome.scope);
+      return outcome.document;
+    },
+    shouldBuild: () => kind === "feedback" && outcome.scope === "settings",
+  });
+  publicApiService.invalidateSnapshot();
+  if (legacy) return { ...await service.read(), ...(result.warnings ? { warnings: result.warnings } : {}) };
+  return { ...outcome.result, ...(result.warnings ? { warnings: result.warnings } : {}) };
 }
 
 async function uploadFileToR2({ course, section, filename, stream, mimeType, abortSignal }) {
@@ -2345,6 +2487,24 @@ function run(command, args, { timeoutMs = 180_000, maxOutputBytes = 256 * 1024 }
   });
 }
 
+// 静态发布成功后异步通知 IndexNow；未配置密钥时什么都不做，失败也不影响发布结果。
+function notifyIndexNow() {
+  if (!indexNowNotifier.enabled) return;
+  indexNowChanges.flush()
+    .then((pages) => (pages.length ? indexNowNotifier.notify(pages.map((page) => `${adminOrigin}${page}`)) : null))
+    .then((outcome) => {
+      if (outcome) console.log(JSON.stringify({ event: "indexnow-notify", ...outcome }));
+    })
+    .catch(() => console.error("IndexNow notify failed."));
+}
+
+// 内容发布走带通知的包装；buildAndDeploy 本身保持原样（管理响应里的发布告警契约有测试守护）。
+async function buildAndDeployAndNotify() {
+  const result = await buildAndDeploy();
+  notifyIndexNow();
+  return result;
+}
+
 async function buildAndDeploy() {
   const result = await staticReleasePublisher.publish(async () => {
     await run("npm", ["run", "check:content"]);
@@ -2372,32 +2532,49 @@ manifestService = new ManifestService({
   manifestPath,
   sanitize: cleanManifestResources,
   prepare: (next, current) => preserveUnchangedCourseDates(next, current),
-  buildAndDeploy,
+  buildAndDeploy: buildAndDeployAndNotify,
   journal: publishJournal,
 });
-contentPublishService = new ContentPublishService({ store: jsonStore, mutationQueue: manifestService, buildAndDeploy, dataDir, journal: publishJournal });
+contentPublishService = new ContentPublishService({ store: jsonStore, mutationQueue: manifestService, buildAndDeploy: buildAndDeployAndNotify, dataDir, journal: publishJournal });
 
 async function readPublishedContent(filePath, normalize) {
   return contentPublishService.read(filePath, normalize);
 }
 
-async function publishContent(filePath, data, expectedRevision, normalize) {
+/**
+ * 内容保存：revision 乐观锁，默认保存后重新构建发布网站。options：
+ * - build: false 只落盘、不重建网站（小程序公告走公开接口读取，不需要重建）；
+ * - migrateImages: false 不把 base64 自动迁移成图片网址；
+ * - rejectDataUri: 传错误码时，迁移之后正文里仍残留 data: URI 就返回 400（公告的图片必须是网址）。
+ */
+async function publishContent(filePath, data, expectedRevision, normalize, { build = true, migrateImages = true, rejectDataUri = "" } = {}) {
   const owner = path.basename(filePath, ".json");
   const tracksImages = CONTENT_IMAGE_OWNERS.includes(owner);
   const oldData = tracksImages ? jsonStore.readSync(filePath) : null;
   let migratedImages = 0;
   try {
-    if (tracksImages) {
+    if (tracksImages && migrateImages) {
       const migrated = await migrateContentDataUris(owner, structuredClone(data));
       data = migrated.data;
       migratedImages = migrated.migrated;
     }
+    if (rejectDataUri && containsDataUri(data)) {
+      // 走到这里说明迁移没有把它换成网址：最常见的是对象存储没配置，也可能是迁移不认的 data: 类型。
+      const error = new Error(r2Client && r2Bucket
+        ? "正文里有无法转成图片网址的内嵌数据（data: URI），没有保存。请删掉它，用「插入图片」按钮重新上传。"
+        : "正文里有内嵌的 base64 图片，但服务器的对象存储（R2）没有配置，没法转成图片网址，没有保存。请删掉内嵌图片，或配置好 R2 后用「插入图片」按钮上传。");
+      error.statusCode = 400;
+      error.code = rejectDataUri;
+      throw error;
+    }
     const result = await contentPublishService.publish(filePath, data, { expectedRevision, normalize,
+      // 不重建网站的保存没有「发布」这一步，也就不写发布日志。
+      shouldBuild: build ? undefined : () => false,
       preserve: filePath === feedbackPath ? (next, current) => {
         const privateIds = new Set((current.items || []).filter((item) => item.private === true).map((item) => item.id));
         for (const item of next.items || []) if (privateIds.has(item.id)) item.private = true;
         return next;
-      } : undefined,
+      } : filePath === donatePath ? (next, current) => preserveDonationIdentity(next, current, key => donateOrderStore.get(key)) : undefined,
     });
     if (result.ok && oldData) {
       const cleanup = await cleanupOrphanContentImages(owner, oldData, result.data ?? data);
@@ -2409,6 +2586,7 @@ async function publishContent(filePath, data, expectedRevision, normalize) {
     return {
       ok: false,
       statusCode: Number(error.statusCode) || 400,
+      code: error.code,
       errors: error.validationErrors || [error.message],
       rolledBack: Boolean(error.publishRolledBack),
       currentRevision: error.currentRevision,
@@ -2472,17 +2650,14 @@ async function cleanupOrphanContentImages(owner, oldObject, nextObject) {
   }
 }
 
-/** 一次性迁移：反馈公开语义变更（open→approved），举报类一律非公开。 */
-function migrateFeedbackForModeration() {
-  jsonStore.update(feedbackPath, (current) => {
-    let changed = false;
-    for (const item of current.items || []) {
-      if (item.type === "report" || item.type === "complaint") { item.status = item.status === "open" ? "pending" : item.status; changed = true; continue; }
-      if (item.status === "open") { item.status = "approved"; changed = true; }
-    }
-    if (changed) current.updated = today();
-    return current;
-  }).catch(() => {});
+/** Startup completes the idempotent authority migration before any public read. */
+async function migrateModerationAtStartup() {
+  // Reject an invalid source before either file is migrated. Defaults must not
+  // conceal a malformed document, rules object, or review collection.
+  normalizeFeedbackData(await jsonStore.read(feedbackPath));
+  normalizeReviewData(await jsonStore.read(reviewsPath));
+  await jsonStore.update(feedbackPath, normalizeFeedbackData);
+  await jsonStore.update(reviewsPath, normalizeReviewData);
 }
 
 async function initializeRuntimeData() {
@@ -2492,6 +2667,12 @@ async function initializeRuntimeData() {
     [visitStatsPath, defaultVisitStats],
     [editorSettingsPath, defaultEditorSettings],
     [backupSettingsPath, defaultBackupSettings],
+    [watermarkPath, defaultWatermark],
+    // 使用说明从没保存过时也要能读出来（空内容 = 显示内置说明），否则面板打不开编辑。
+    [adminGuidePath, defaultAdminGuide],
+    [announcementsPath, defaultAnnouncements],
+    [mpAnnouncementsPath, defaultMpAnnouncements],
+    [campusMapPagePath, defaultCampusMapPage],
   ]);
   for (const [filePath, factory] of initializable) {
     await jsonStore.read(filePath, { initialize: factory });
@@ -2509,7 +2690,20 @@ await manifestService.recoverStartup();
 await contentPublishService.recoverStartup();
 await initializeRuntimeData();
 
-migrateFeedbackForModeration();
+await migrateModerationAtStartup();
+// Upgrade only the exact known old default. Unknown custom wording remains for
+// the operator to review; the built page always displays current rules first.
+if (fs.existsSync(privacyPath)) await jsonStore.update(privacyPath, (current) => {
+  const policy = effectivePrivacyDocument(current);
+  return policy.upgradedLegacyDefault ? { ...current, ...policy.document } : current;
+});
+if (deletionService) {
+  const resumed = await deletionService.resume({ all: true });
+  if (resumed.pending) console.error("Account deletion cleanup remains pending; affected accounts stay disabled.");
+}
+await communitySupport.initialize();
+// IndexNow 基线在运行数据初始化之后记录：之后的静态发布才会产生通知。
+indexNowChanges.prime();
 
 const server = createServer(async (req, res) => {
   let url;
@@ -2546,6 +2740,10 @@ const server = createServer(async (req, res) => {
         json(res, 200, { ok: true, ...visibleFeedback() });
         return;
       }
+      if (req.method === "POST" && url.pathname === "/feedback-api/report") {
+        await handleFeedbackSubmit(req, res, { reportOnly: true });
+        return;
+      }
       if (req.method === "POST" && url.pathname === "/feedback-api/submit") {
         await handleFeedbackSubmit(req, res);
         return;
@@ -2575,6 +2773,36 @@ const server = createServer(async (req, res) => {
 
     if (req.method === "GET" && url.pathname === "/editor-settings") {
       json(res, 200, { ok: true, data: publicEditorSettings() });
+      return;
+    }
+
+    const themeCssPath = url.pathname;
+    if (req.method === "GET" && themeCssPath === "/theme.css") {
+      const css = generateThemeCss(readThemeSettings(themeSettingsPath(dataDir)));
+      res.writeHead(200, {
+        "content-type": "text/css; charset=utf-8",
+        "cache-control": "public, max-age=60",
+        "content-length": Buffer.byteLength(css),
+      });
+      res.end(css);
+      return;
+    }
+
+    const siteIconPath = url.pathname;
+    if ((req.method === "GET" || req.method === "HEAD") && siteIconPath.startsWith("/site-icon/")) {
+      const name = path.basename(siteIconPath);
+      const icon = readSiteIconFile({ dataDir, publicDir, name });
+      if (!icon) {
+        json(res, 404, { ok: false, error: "Not found" });
+        return;
+      }
+      res.writeHead(200, {
+        "content-type": "image/png",
+        "cache-control": "public, max-age=300",
+        "x-site-icon-source": icon.source,
+        "content-length": icon.bytes.length,
+      });
+      res.end(req.method === "HEAD" ? undefined : icon.bytes);
       return;
     }
 
@@ -2746,10 +2974,84 @@ const server = createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === "POST" && url.pathname === "/admin-api/site-icon") {
+      if (!requirePermission(req, account, "content.edit", res)) return;
+      try {
+        const bytes = await readSiteIconBody(req);
+        const result = await writeSiteIconAssets({ bytes, dataDir, sharpImpl: sharp });
+        req.__audit.action = "site-icon.updated";
+        json(res, 200, { ok: true, data: { source: "custom", written: result.written } });
+      } catch (error) {
+        json(res, error.statusCode || 500, { ok: false, error: error.message, code: error.code || "SITE_ICON_UPLOAD_FAILED" });
+      }
+      return;
+    }
+
+    if (req.method === "DELETE" && url.pathname === "/admin-api/site-icon") {
+      if (!requirePermission(req, account, "content.edit", res)) return;
+      const removed = removeSiteIconAssets(dataDir);
+      req.__audit.action = "site-icon.reset";
+      json(res, 200, { ok: true, data: { source: "default", removed } });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/admin-api/theme-settings") {
+      if (!requirePermission(req, account, "content.read", res)) return;
+      json(res, 200, { ok: true, data: readThemeSettings(themeSettingsPath(dataDir)) });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/admin-api/theme-settings") {
+      if (!requirePermission(req, account, "content.edit", res)) return;
+      const body = await readBody(req);
+      const input = body.data || {};
+      const previous = readThemeSettings(themeSettingsPath(dataDir));
+      // 语义：显式保存 active 且未显式操作默认时，默认跟随本次保存（保存即成为站点默认）；
+      // 只有 presets 的「设为默认」显式传 customDefault，或清除默认的 DELETE 才单独改默认。
+      const hasActive = Object.hasOwn(input, "active") || Object.hasOwn(input, "light") || Object.hasOwn(input, "dark");
+      const nextActive = Object.hasOwn(input, "active") ? input.active : { light: input.light, dark: input.dark };
+      const normalized = normalizeThemeSettings({
+        active: nextActive,
+        customDefault: Object.hasOwn(input, "customDefault") ? input.customDefault
+          : (hasActive ? nextActive : previous.customDefault),
+        presets: Object.hasOwn(input, "presets") ? input.presets : previous.presets,
+      });
+      const next = { ...normalized, updated: nowIso() };
+      await jsonStore.write(themeSettingsPath(dataDir), next);
+      req.__audit.action = "theme-settings.updated";
+      json(res, 200, { ok: true, data: next });
+      return;
+    }
+
+    if (req.method === "DELETE" && url.pathname === "/admin-api/theme-settings") {
+      if (!requirePermission(req, account, "content.edit", res)) return;
+      const previous = readThemeSettings(themeSettingsPath(dataDir));
+      // 恢复默认：仅回到管理员保存过的自定义默认；没有则不做任何回退（出厂配色不是恢复目标）。
+      const next = {
+        version: 2,
+        updated: nowIso(),
+        active: { ...previous.customDefault },
+        customDefault: { ...previous.customDefault },
+        presets: previous.presets || [],
+      };
+      await jsonStore.write(themeSettingsPath(dataDir), next);
+      req.__audit.action = "theme-settings.reset";
+      json(res, 200, { ok: true, data: next });
+      return;
+    }
+
     if (req.method === "POST" && url.pathname === "/admin-api/backup-run") {
       if (!requirePermission(req, account, "backup.manage", res)) return;
-      const result = await runBackupJob({ manual: true });
-      json(res, result.ok === false ? 409 : 200, result);
+      const body = await readBody(req).catch(() => ({}));
+      let parts = null;
+      if (body && typeof body.parts === "object" && body.parts !== null && !Array.isArray(body.parts)) {
+        parts = {};
+        for (const key of ["siteData", "serverConfig", "courseFiles"]) {
+          if (typeof body.parts[key] === "boolean") parts[key] = body.parts[key];
+        }
+      }
+      const result = await runBackupJob({ manual: true, parts });
+      json(res, result.ok === false ? (result.code === "BACKUP_PARTS_REQUIRED" ? 400 : 409) : 200, result);
       return;
     }
 
@@ -2795,6 +3097,71 @@ const server = createServer(async (req, res) => {
       return;
     }
 
+    // 站点水印：全站页面背景上的文字。保存在 watermark.json，随站点重新发布生效。
+    // 使用说明：Markdown，保存只落盘、不重建网站（面板打开时从接口读取，保存后立即生效）。读取只需登录，与「使用说明」页签不需要权限一致。
+    // 插图归属 admin-guide：保存时 base64 自动上传并改写成网址，迁移后仍残留 data: URI 则返回 400（ADMIN_GUIDE_DATA_URI）。
+    if (req.method === "GET" && url.pathname === "/admin-api/admin-guide") {
+      json(res, 200, { ok: true, ...await readPublishedContent(adminGuidePath, normalizeAdminGuide) });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/admin-api/admin-guide") {
+      if (!requirePermission(req, account, "content.edit", res)) return;
+      const body = await readBody(req);
+      const result = await publishContent(adminGuidePath, body.data || {}, body.expectedRevision, normalizeAdminGuide,
+        { build: false, rejectDataUri: "ADMIN_GUIDE_DATA_URI" });
+      if (result.ok) req.__audit.action = "admin-guide.updated";
+      json(res, result.ok ? 200 : result.statusCode || 400, result);
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/admin-api/watermark") {
+      if (!requirePermission(req, account, "content.read", res)) return;
+      json(res, 200, { ok: true, ...await readPublishedContent(watermarkPath, normalizeWatermark) });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/admin-api/watermark") {
+      if (!requirePermission(req, account, "content.edit", res)) return;
+      const body = await readBody(req);
+      const result = await publishContent(watermarkPath, body.data || {}, body.expectedRevision, normalizeWatermark);
+      json(res, result.ok ? 200 : result.statusCode || 400, result);
+      return;
+    }
+
+    // 站点公告：公告页与弹出提示的数据源。保存在 announcements.json，随站点重新发布生效；不合法的公告整份拒绝。
+    // 插图归属 announcements：保存时 base64 自动上传并改写成网址，迁移后仍残留 data: URI 则返回 400（ANNOUNCEMENT_DATA_URI）。
+    if (req.method === "GET" && url.pathname === "/admin-api/announcements") {
+      if (!requirePermission(req, account, "content.read", res)) return;
+      json(res, 200, { ok: true, ...await readPublishedContent(announcementsPath, normalizeAnnouncements) });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/admin-api/announcements") {
+      if (!requirePermission(req, account, "content.edit", res)) return;
+      const body = await readBody(req);
+      const result = await publishContent(announcementsPath, body.data || {}, body.expectedRevision, normalizeAnnouncements, { rejectDataUri: "ANNOUNCEMENT_DATA_URI" });
+      json(res, result.ok ? 200 : result.statusCode || 400, result);
+      return;
+    }
+
+    // 小程序公告：与站点公告是两份数据，小程序通过 GET /api/v1/mp/announcements 读取。保存在 mp-announcements.json，
+    // 保存只落盘、不重建网站（公开接口缓存 60 秒，约一分钟内生效）；revision 冲突检测、审计与图片孤儿清理照常。
+    // 正文里的 data: URI（内嵌 base64）不做迁移，由模型直接拒绝（400 MP_ANNOUNCEMENT_DATA_URI）。
+    if (req.method === "GET" && url.pathname === "/admin-api/mp-announcements") {
+      if (!requirePermission(req, account, "content.read", res)) return;
+      json(res, 200, { ok: true, ...await readPublishedContent(mpAnnouncementsPath, normalizeMpAnnouncements) });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/admin-api/mp-announcements") {
+      if (!requirePermission(req, account, "content.edit", res)) return;
+      const body = await readBody(req);
+      const result = await publishContent(mpAnnouncementsPath, body.data || {}, body.expectedRevision, normalizeMpAnnouncements, { build: false, migrateImages: false });
+      json(res, result.ok ? 200 : result.statusCode || 400, result);
+      return;
+    }
+
     if (req.method === "GET" && url.pathname === "/admin-api/donate") {
       if (!requirePermission(req, account, "content.read", res)) return;
       // 首次读取自愈：donate.json 尚未保存过时用默认文案初始化，避免 ENOENT
@@ -2820,7 +3187,8 @@ const server = createServer(async (req, res) => {
       try { jsonStore.readSync(privacyPath); } catch {
         await jsonStore.update(privacyPath, () => normalizePrivacy(structuredClone(DEFAULT_PRIVACY_CONTENT)), { initialize: normalizePrivacy(structuredClone(DEFAULT_PRIVACY_CONTENT)), mode: 0o600 });
       }
-      json(res, 200, { ok: true, ...await readPublishedContent(privacyPath, normalizePrivacy) });
+      json(res, 200, { ok: true, ...await readPublishedContent(privacyPath, normalizePrivacy),
+        customNeedsReview: effectivePrivacyDocument(jsonStore.readSync(privacyPath)).customNeedsReview });
       return;
     }
 
@@ -2833,72 +3201,17 @@ const server = createServer(async (req, res) => {
     }
 
     /** 依法调取：聚合账号/内容/日志/处置证据。每次调用均留痕。 */
-    async function buildLawQueryResult(params) {
-      const type = String(params.get("type") || "account");
-      const result = { query: { type, at: new Date().toISOString() }, account: null, reviews: [], feedback: [], security_logs: [], admin_audit: [] };
-      const reviewsData = readReviews();
-      const feedbackData = readFeedback();
-      let user = null;
-      if (type === "account") {
-        const value = String(params.get("value") || "").trim();
-        if (/^\d+$/.test(value)) user = mpAuthService.selectUserByIdPublic ? null : null;
-        // 按形态识别：纯数字→user_id；1开头11位→手机号；wx开头/长度28+→openid
-        const db = mpAuthService.db;
-        if (/^\d{1,10}$/.test(value)) user = db.prepare("SELECT * FROM mp_users WHERE id = ?").get(Number(value));
-        else if (/^1\d{10}$/.test(value)) user = db.prepare("SELECT * FROM mp_users WHERE phone = ?").get(value);
-        else user = db.prepare("SELECT * FROM mp_users WHERE openid = ?").get(value);
-        if (!user) throw Object.assign(new Error("未找到该账号。"), { statusCode: 404 });
-        result.account = { id: user.id, nickname: user.nickname, phone: user.phone || "", phone_verified_at: user.phone_verified_at || null, openid: user.openid, created_at: user.created_at, last_login_at: user.last_login_at, blocked: user.blocked === 1, login_count: user.login_count };
-        result.reviews = (reviewsData.reviews || []).filter((review) => Number(review.user_id) === user.id);
-        result.feedback = (feedbackData.items || []).filter((item) => Number(item.user_id) === user.id);
-        result.security_logs = securityLogStore.byUser(user.id, { limit: 300 });
-
-      } else if (type === "review") {
-        const id = String(params.get("id") || "").trim();
-        const review = (reviewsData.reviews || []).find((item) => item.id === id);
-        if (!review) throw Object.assign(new Error("未找到该评价。"), { statusCode: 404 });
-        result.reviews = [review];
-        result.security_logs = securityLogStore.byTarget("review", id, { limit: 100 });
-        if (review.user_id) {
-          const db = mpAuthService.db;
-          const u = db.prepare("SELECT * FROM mp_users WHERE id = ?").get(Number(review.user_id));
-          if (u) result.account = { id: u.id, nickname: u.nickname, phone: u.phone || "", phone_verified_at: u.phone_verified_at || null, openid: u.openid, created_at: u.created_at, blocked: u.blocked === 1 };
-        }
-      } else if (type === "feedback") {
-        const id = String(params.get("id") || "").trim();
-        const item = (feedbackData.items || []).find((entry) => entry.id === id);
-        if (!item) throw Object.assign(new Error("未找到该反馈/举报。"), { statusCode: 404 });
-        result.feedback = [item];
-        result.security_logs = securityLogStore.byTarget("feedback", id, { limit: 100 });
-        if (item.user_id) {
-          const db = mpAuthService.db;
-          const u = db.prepare("SELECT * FROM mp_users WHERE id = ?").get(Number(item.user_id));
-          if (u) result.account = { id: u.id, nickname: u.nickname, phone: u.phone || "", phone_verified_at: u.phone_verified_at || null, openid: u.openid, created_at: u.created_at, blocked: u.blocked === 1 };
-        }
-      } else {
-        throw Object.assign(new Error("查询类型无效。"), { statusCode: 400 });
-      }
-      const selection = type === "account" ? { userId: user.id } : { targetType: type, targetId: String(params.get("id") || "").trim() };
-      const logs = securityLogStore.query({ ...selection, page: params.get("log_page"), pageSize: params.get("log_page_size"),
-        from: params.get("from") || 0, to: params.get("to") || Date.now(), action: params.get("action") });
-      result.security_logs = logs.items;
-      result.log_pagination = { total: logs.total, page: logs.page, page_size: logs.page_size };
-      const audit = accountsStore.queryAudit({ includeArchived: true, target: type === "account" ? `user:${user.id}` : `${type}:${selection.targetId}`,
-        page: params.get("audit_page"), pageSize: params.get("log_page_size"), from: params.get("from") || 0, to: params.get("to") || Date.now() });
-      result.admin_audit = audit.items;
-      result.audit_pagination = { total: audit.total, page: audit.page, page_size: audit.page_size };
-      return result;
-    }
-
     if (req.method === "GET" && url.pathname === "/admin-api/law-query") {
       // C-08: requireAuth above accepts every enabled administrator.
       try {
-        const result = await buildLawQueryResult(url.searchParams);
-        req.__audit.target = result.account ? `user:${result.account.id}` : `${result.query.type}:${url.searchParams.get("id") || ""}`;
-        Object.assign(req.__audit.summary, { reviews: result.reviews.length, feedback: result.feedback.length, logs: result.security_logs.length, logPage: result.log_pagination, auditPage: result.audit_pagination });
-        json(res, 200, { ok: true, data: result, law_logs: lawLogStore.listRecent(20) });
+        const result = lawQueryService.query(url.searchParams);
+        req.__audit.target = result.query.target;
+        Object.assign(req.__audit.summary, lawResultAuditMetadata(result, secret));
+        Object.assign(req.__audit.summary, { counts: result.counts, returned: { reviews: result.reviews.length, feedback: result.feedback.length, logs: result.security_logs.length, audit: result.admin_audit.length }, complete: result.complete });
+        json(res, 200, { ok: true, audit_event_id: req.__audit.eventId, data: result });
       } catch (error) {
-        json(res, Number(error.statusCode) || 500, { ok: false, error: String(error.message || "查询失败。") });
+        const status = Number(error.statusCode) || 500;
+        json(res, status, { ok: false, code: error.code || "LAW_QUERY_FAILED", error: status < 500 ? error.message : "查询失败，请重试或联系维护者。", audit_event_id: req.__audit.eventId });
       }
       return;
     }
@@ -2906,14 +3219,33 @@ const server = createServer(async (req, res) => {
     if (req.method === "GET" && url.pathname === "/admin-api/law-export") {
       // C-08: requireAuth above accepts every enabled administrator.
       try {
-        const result = await buildLawQueryResult(url.searchParams);
-        req.__audit.target = result.account ? `user:${result.account.id}` : `${result.query.type}:${url.searchParams.get("id") || ""}`;
-        Object.assign(req.__audit.summary, { reviews: result.reviews.length, feedback: result.feedback.length, logs: result.security_logs.length, logPage: result.log_pagination, auditPage: result.audit_pagination });
-        const body = JSON.stringify({ exported_at: new Date().toISOString(), exported_by: account.username, ...result }, null, 2);
-        res.writeHead(200, { "content-type": "application/json; charset=utf-8", "content-disposition": `attachment; filename="law-export-${Date.now()}.json"`, "cache-control": "no-store" });
+        const result = lawQueryService.export(url.searchParams);
+        req.__audit.target = result.query.target;
+        Object.assign(req.__audit.summary, lawResultAuditMetadata(result, secret));
+        const body = JSON.stringify({ exported_at: new Date().toISOString(), exported_by: account.username, audit_event_id: req.__audit.eventId, ...result }, null, 2);
+        const bytes = Buffer.byteLength(body);
+        if (bytes > 32 * 1024 * 1024) throw Object.assign(new Error("导出超过32 MiB，请缩小日志时间范围或改按内容ID导出。"), { statusCode: 413, code: "LAW_EXPORT_TOO_LARGE" });
+        const sha256 = createHash("sha256").update(body).digest("hex");
+        Object.assign(req.__audit.summary, { counts: result.counts, complete: true, bytes, sha256 });
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8", "content-disposition": `attachment; filename="law-export-${Date.now()}.json"`, "cache-control": "no-store", "x-content-type-options": "nosniff", "x-content-sha256": sha256 });
         res.end(body);
       } catch (error) {
-        json(res, Number(error.statusCode) || 500, { ok: false, error: String(error.message || "导出失败。") });
+        const status = Number(error.statusCode) || 500;
+        json(res, status, { ok: false, code: error.code || "LAW_EXPORT_FAILED", error: status < 500 ? error.message : "导出失败，请重试或联系维护者。", audit_event_id: req.__audit.eventId });
+      }
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/admin-api/law-logs") {
+      // Reading the history is audited, but does not add a query to that same history.
+      try {
+        const params = url.searchParams;
+        const result = lawLogStore.query({ actor: params.get("actor"), type: params.get("type"), exported: params.get("exported"), from: params.get("from"), to: params.get("to"), page: params.get("page"), pageSize: params.get("page_size") });
+        Object.assign(req.__audit.summary, { total: result.total, returned: result.items.length, page: result.page });
+        json(res, 200, { ok: true, ...result });
+      } catch (error) {
+        const status = Number(error.statusCode) || 500;
+        json(res, status, { ok: false, code: error.code || "LAW_LOGS_FAILED", error: status < 500 ? error.message : "调取记录读取失败，请重试或联系维护者。" });
       }
       return;
     }
@@ -2956,6 +3288,22 @@ const server = createServer(async (req, res) => {
       return;
     }
 
+    // 校园地图介绍页（/map/）：保存在 campus-map-page.json，随站点重新发布生效。地图本体在 /campus-map/，是不经这里的独立静态页面。
+    if (req.method === "GET" && url.pathname === "/admin-api/campus-map-page") {
+      if (!requirePermission(req, account, "content.read", res)) return;
+      json(res, 200, { ok: true, ...await readPublishedContent(campusMapPagePath, normalizeCampusMapPage) });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/admin-api/campus-map-page") {
+      if (!requirePermission(req, account, "content.edit", res)) return;
+      const body = await readBody(req);
+      const data = { ...(body.data || {}), updated: new Date().toISOString() };
+      const result = await publishContent(campusMapPagePath, data, body.expectedRevision, normalizeCampusMapPage);
+      json(res, result.ok ? 200 : result.statusCode || 400, result);
+      return;
+    }
+
     if (req.method === "GET" && url.pathname === "/admin-api/participate") {
       if (!requirePermission(req, account, "content.read", res)) return;
       json(res, 200, { ok: true, ...await readPublishedContent(participatePath, normalizeParticipate) });
@@ -2986,28 +3334,57 @@ const server = createServer(async (req, res) => {
 
     if (req.method === "GET" && url.pathname === "/admin-api/feedback") {
       if (!requirePermission(req, account, "content.read", res)) return;
-      json(res, 200, { ok: true, ...await readPublishedContent(feedbackPath, normalizeFeedbackData) });
+      json(res, 200, { ok: true, ...await moderationService("feedback").read() });
       return;
     }
-
     if (req.method === "POST" && url.pathname === "/admin-api/feedback") {
       if (!requirePermission(req, account, "content.moderate", res)) return;
-      const body = await readBody(req);
-      const before = readFeedback();
-      const incoming = stampContentActor(body.data || {}, before, "items", account.username);
-      const privateIds = new Set(before.items.filter(item => item.private === true).map(item => item.id));
-      for (const item of incoming.items) if (privateIds.has(item.id)) item.private = true;
-      req.__audit.changes = contentChanges(before, normalizeFeedbackData(incoming), "items");
-      req.__audit.objectType = "feedback";
-      prepareChangeAudit(req);
-      const result = await publishContent(feedbackPath, incoming, body.expectedRevision, normalizeFeedbackData);
-      json(res, result.ok ? 200 : result.statusCode || 400, result);
+      json(res, 200, { ok: true, ...await updateModerationDocument("feedback", req, await readBody(req), { legacy: true }) });
+      return;
+    }
+    if (req.method === "PATCH" && url.pathname === "/admin-api/feedback/settings") {
+      if (!requirePermission(req, account, "content.moderate", res)) return;
+      json(res, 200, { ok: true, ...await updateModerationDocument("feedback", req, await readBody(req)) });
+      return;
+    }
+    // GET/PATCH /admin-api/feedback/:id
+    const feedbackItemRoute = url.pathname.match(/^\/admin-api\/feedback\/([^/]+)$/);
+    if (feedbackItemRoute && (req.method === "GET" || req.method === "PATCH")) {
+      if (!requirePermission(req, account, req.method === "GET" ? "content.read" : "content.moderate", res)) return;
+      const service = moderationService("feedback", req);
+      const id = decodePathPart(feedbackItemRoute[1]);
+      req.__audit.target = `feedback:${id}`;
+      const result = req.method === "GET" ? await service.get(id) : await service.patchItem(id, await readBody(req), account.username);
+      if (req.method === "PATCH") publicApiService.invalidateSnapshot();
+      json(res, 200, { ok: true, ...result });
       return;
     }
 
     if (req.method === "GET" && url.pathname === "/admin-api/reviews") {
       if (!requirePermission(req, account, "content.read", res)) return;
-      json(res, 200, { ok: true, ...await readReviewStore() });
+      json(res, 200, { ok: true, ...await moderationService("reviews").read() });
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/admin-api/reviews") {
+      if (!requirePermission(req, account, "content.edit", res)) return;
+      json(res, 200, { ok: true, ...await updateModerationDocument("reviews", req, await readBody(req), { legacy: true }) });
+      return;
+    }
+    if (req.method === "PATCH" && url.pathname === "/admin-api/reviews/settings") {
+      if (!requirePermission(req, account, "content.edit", res)) return;
+      json(res, 200, { ok: true, ...await updateModerationDocument("reviews", req, await readBody(req)) });
+      return;
+    }
+    // GET/PATCH /admin-api/reviews/:id
+    const reviewsItemRoute = url.pathname.match(/^\/admin-api\/reviews\/([^/]+)$/);
+    if (reviewsItemRoute && (req.method === "GET" || req.method === "PATCH")) {
+      if (!requirePermission(req, account, req.method === "GET" ? "content.read" : "content.edit", res)) return;
+      const service = moderationService("reviews", req);
+      const id = decodePathPart(reviewsItemRoute[1]);
+      req.__audit.target = `review:${id}`;
+      const result = req.method === "GET" ? await service.get(id) : await service.patchItem(id, await readBody(req), account.username);
+      if (req.method === "PATCH") publicApiService.invalidateSnapshot();
+      json(res, 200, { ok: true, ...result });
       return;
     }
 
@@ -3060,18 +3437,6 @@ const server = createServer(async (req, res) => {
       return;
     }
 
-    if (req.method === "POST" && url.pathname === "/admin-api/reviews") {
-      if (!requirePermission(req, account, "content.edit", res)) return;
-      const body = await readBody(req);
-      const before = readReviews();
-      const incoming = stampContentActor(body.data || {}, before, "reviews", account.username);
-      req.__audit.changes = contentChanges(before, incoming, "reviews");
-      req.__audit.objectType = "review";
-      prepareChangeAudit(req);
-      json(res, 200, { ok: true, ...await updateReviewStore(incoming, body.expectedRevision) });
-      return;
-    }
-
     if (req.method === "GET" && url.pathname === "/admin-api/session") {
       const reviewData = readReviews();
       const feedbackData = readFeedback();
@@ -3081,7 +3446,7 @@ const server = createServer(async (req, res) => {
         mustChangePassword: account.mustChangePassword,
         pendingReviews: (reviewData.reviews || []).filter((review) => String(review.status || "pending") === "pending" && !review.hidden).length,
         logHealth: { user: securityLogStore.writer.health(), admin: accountsStore.writer.health(), law: lawLogStore.writer.health() },
-        openFeedback: (feedbackData.items || []).filter((item) => !item.hidden && String(item.status || "open") === "open").length,
+        openFeedback: (feedbackData.items || []).filter((item) => !item.hidden && ["open", "processing"].includes(item.handlingStatus || "open")).length,
       } });
       return;
     }
@@ -3214,11 +3579,7 @@ const server = createServer(async (req, res) => {
       if (!requirePermission(req, account, "ai.manage", res)) return;
       const body = await readBody(req);
       try {
-        const data = await aiProviderStore.update({
-          settings: body.settings || body,
-          apiKey: body.api_key,
-          clearApiKey: body.clear_api_key === true,
-        });
+        const data = await aiProviderStore.update(aiSettingsWriteRequest(body));
         json(res, 200, { ok: true, data });
       } catch (error) {
         json(res, 400, { ok: false, error: error.message });
@@ -3231,7 +3592,7 @@ const server = createServer(async (req, res) => {
       const body = await readBody(req);
       const startedAt = Date.now();
       try {
-        const runtime = aiProviderStore.runtime();
+        const runtime = aiProviderStore.preview(aiSettingsWriteRequest(body));
         if (!runtime.enabled) {
           json(res, 200, { ok: true, data: { ok: false, reason: "AI_QUESTION_DISABLED", latency_ms: 0 } });
           return;
@@ -3242,18 +3603,47 @@ const server = createServer(async (req, res) => {
         }
         const { createQwenProviderFromEnv } = await import("./qwen-provider.mjs");
         const provider = createQwenProviderFromEnv({
-          DASHSCOPE_API_KEY: body.api_key || runtime.api_key,
-          QWEN_BASE_URL: body.base_url || runtime.base_url,
-          QWEN_MODEL: body.model || runtime.model,
+          DASHSCOPE_API_KEY: runtime.api_key,
+          QWEN_BASE_URL: runtime.base_url,
+          QWEN_MODEL: runtime.model,
           QWEN_MAX_TOKENS: String(runtime.max_tokens),
         });
         const answer = await provider([{ role: "user", content: "请只回复两个字：正常" }], { timeoutMs: 15_000 });
         const latency = Date.now() - startedAt;
         const preview = String(answer || "").trim().slice(0, 40);
-        json(res, 200, { ok: true, data: { ok: true, model: body.model || runtime.model, latency_ms: latency, preview } });
+        json(res, 200, { ok: true, data: { ok: true, model: runtime.model, latency_ms: latency, preview } });
       } catch (error) {
         json(res, 200, { ok: true, data: { ok: false, reason: "PROVIDER_ERROR", error: String(error.message || error).slice(0, 120), latency_ms: Date.now() - startedAt } });
       }
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/admin-api/campus-network") {
+      if (!requirePermission(req, account, "campus-network.manage", res)) return;
+      const result = await handleCampusNetworkAdmin({ store: campusNetworkStore, method: "GET", env: process.env });
+      json(res, result.status, result.body);
+      return;
+    }
+
+    if (req.method === "PUT" && url.pathname === "/admin-api/campus-network") {
+      if (!requirePermission(req, account, "campus-network.manage", res)) return;
+      const body = await readBody(req);
+      // 保存前的设置，只用来在审计摘要里写出「从哪种模式改成哪种模式」；配置损坏时按未知处理。
+      let previous = null;
+      try { previous = campusNetworkStore.read().settings; } catch { previous = null; }
+      const result = await handleCampusNetworkAdmin({ store: campusNetworkStore, method: "PUT", body, env: process.env });
+      if (result.status < 300) {
+        req.__audit.action = "campus-network.updated";
+        // 摘要只记录变化前后的模式、网段数量是否变化和签名的后端；不把网段本身或任何密钥写进审计日志。
+        const signing = result.body.privateDownloads?.mode === "forwarded" ? "forwarded" : result.body.privateDownloads?.ready ? "presigned" : "unenforced";
+        req.__audit.summary = {
+          mode: { before: previous?.mode ?? null, after: result.body.data.mode },
+          cidrCount: result.body.data.cidrs.length,
+          cidrsChanged: previous ? JSON.stringify(previous.cidrs) !== JSON.stringify(result.body.data.cidrs) : null,
+          signing,
+        };
+      }
+      json(res, result.status, result.body);
       return;
     }
 
@@ -3429,7 +3819,10 @@ const server = createServer(async (req, res) => {
       json(res, statusCode, {
         ok: false,
         error: statusCode < 500 || authenticatedAdmin ? error.message : "Internal server error.",
+        code: error.code,
         currentRevision: error.currentRevision,
+        ...(authenticatedAdmin ? { currentItem: error.currentItem, currentItemRevision: error.currentItemRevision,
+          currentSettings: error.currentSettings, currentSettingsRevision: error.currentSettingsRevision } : {}),
       });
     } catch (logError) {
       // The failure response must not recurse through an unavailable audit sink.
@@ -3446,8 +3839,16 @@ server.listen(port, host, () => {
   console.log(`NKUStudy admin API listening on http://${host}:${port}`);
   startBackupScheduler();
   startDigestScheduler();
+  donateOrderCloser.start();
   reportOpsHealth();
   setInterval(reportOpsHealth, 30_000).unref();
+  if (deletionService) setInterval(async () => {
+    if (shuttingDown || snapshotGate.locked) return;
+    const leave = snapshotGate.enter();
+    try { await deletionService.resume(); }
+    catch { console.error("Account deletion retry failed; reconciliation required."); }
+    finally { leave(); }
+  }, 60_000).unref();
   uploadPendingAuditArchive().catch(() => {});
 });
 
@@ -3455,6 +3856,7 @@ let shuttingDown = false;
 function shutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
+  donateOrderCloser.stop();
   for (const child of activeChildren) terminateChildTree(child);
   server.close(() => {
     try {

@@ -9,6 +9,7 @@ export const ADMIN_PERMISSION_POINTS = Object.freeze([
   "ai.manage",
   "audit.read",
   "backup.manage",
+  "campus-network.manage",
   "content.edit",
   "content.moderate",
   "content.read",
@@ -26,6 +27,14 @@ export const ADMIN_ROLE_PRESETS = Object.freeze({
   reviewer: ["content.read", "content.moderate"],
   viewer: ["content.read"],
 });
+
+// 「校园网下载限制」原先并在一起，由 storage.manage（R2 同步）同时管着，2026-12-04 拆成独立权限点。
+// 数据库第一次被新代码打开时，给原先持有 storage.manage 的账号补上 campus-network.manage：升级后谁的入口都不丢，
+// 谁也没有多得权限；之后要分开授权，在「账号管理」里取消勾选即可。只执行一次（user_version 记号）并写进审计日志。
+// 从拆分之前的备份恢复出来的账号不会自动补，需要手动勾选。
+export const SPLIT_PERMISSION_CARRIED_FROM = Object.freeze({ "campus-network.manage": "storage.manage" });
+export const PERMISSION_SPLIT_MARKER = 1;
+export const PERMISSION_SPLIT_AUDIT_ACTION = "account.permissions.split";
 
 const USERNAME_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{2,31}$/;
 const PASSWORD_MIN_LENGTH = 10;
@@ -181,6 +190,7 @@ export class AdminAccountsStore {
     this.durableInsertAudit = this.db.prepare("INSERT OR IGNORE INTO admin_audit_log(at, username, action, method, path, status, target, detail, ip, user_agent, event_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     this.writer = new DurableLog({ directory: journalDir, kind: "admin", fault, alert,
       insert: (row, id, pending) => this.durableInsertAudit.run(...(pending ? row.map((value, index) => index === 5 ? 0 : index === 7 ? `outcome=interrupted; inspect persisted state; ${value}` : value) : row), id) });
+    this.#carryOverSplitPermissions();
     this.#secureDatabaseFiles();
   }
 
@@ -310,10 +320,20 @@ export class AdminAccountsStore {
     this.writer.maintenanceError = null;
   }
 
-  queryAudit({ page = 1, pageSize = 50, username = "", action = "", target = "", from = 0, to = Date.now(), includeArchived = false } = {}) {
+  snapshotAudit({ includeArchived = false } = {}) {
+    const unique = new Map();
+    const hot = this.db.prepare("SELECT * FROM admin_audit_log").all();
+    for (const row of [...(includeArchived ? archivedRows(this.archiveDir, "admin_audit_log") : []), ...hot]) {
+      const { event_id, ...legacy } = row;
+      unique.set(event_id || `legacy:${JSON.stringify(legacy)}`, row);
+    }
+    return [...unique.values()];
+  }
+
+  queryAudit({ page = 1, pageSize = 50, username = "", action = "", actionExact = false, target = "", targets, from = 0, to = Date.now(), includeArchived = false } = {}) {
     if (includeArchived) {
-      const unique = new Map([...archivedRows(this.archiveDir, "admin_audit_log"), ...this.db.prepare("SELECT * FROM admin_audit_log").all()].map(row => [row.event_id || `legacy-${row.id}`, row]));
-      const rows = [...unique.values()].filter(row => (!username || row.username === username) && (!action || row.action.includes(action)) && (!target || row.target === target) && row.at >= Number(from) && row.at <= Number(to)).sort((a, b) => b.id - a.id);
+      const selectedTargets = Array.isArray(targets) ? new Set(targets.map(String)) : null;
+      const rows = this.snapshotAudit({ includeArchived: true }).filter(row => (!username || row.username === username) && (!action || (actionExact ? row.action === action : row.action.includes(action))) && (!target || row.target === target) && (!selectedTargets || selectedTargets.has(row.target)) && row.at >= Number(from) && row.at <= Number(to)).sort((a, b) => b.id - a.id);
       page = Math.max(1, Math.floor(Number(page) || 1)); pageSize = Math.min(1000, Math.max(1, Math.floor(Number(pageSize) || 50)));
       return { items: rows.slice((page - 1) * pageSize, page * pageSize), total: rows.length, page, page_size: pageSize };
     }
@@ -326,9 +346,16 @@ export class AdminAccountsStore {
       params.push(String(username));
     }
     if (action) {
-      conditions.push("action LIKE ?");
-      params.push(`%${String(action)}%`);
+      conditions.push(actionExact ? "action = ?" : "action LIKE ?");
+      params.push(actionExact ? String(action) : `%${String(action)}%`);
     }
+    if (target) { conditions.push("target = ?"); params.push(String(target)); }
+    if (Array.isArray(targets)) {
+      conditions.push(targets.length ? `target IN (${targets.map(() => "?").join(", ")})` : "0");
+      params.push(...targets.map(String));
+    }
+    conditions.push("at >= ?", "at <= ?");
+    params.push(Number(from), Number(to));
     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
     const total = Number(this.db.prepare(`SELECT COUNT(*) AS count FROM admin_audit_log ${where}`).get(...params).count);
     const rows = this.db
@@ -372,6 +399,29 @@ export class AdminAccountsStore {
     }
     if (restored.length) this.#secureDatabaseFiles();
     return restored.length;
+  }
+
+  /** 一次性平移：把拆分前的合并权限补到新权限点上（见 SPLIT_PERMISSION_CARRIED_FROM）。失败不阻止启动，下次启动重试。 */
+  #carryOverSplitPermissions() {
+    if (Number(this.db.pragma("user_version", { simple: true })) >= PERMISSION_SPLIT_MARKER) return;
+    const updatePermissions = this.db.prepare("UPDATE admin_accounts SET permissions = ? WHERE id = ?");
+    try {
+      // 权限变更与对应的审计记录在同一个事务里提交：要么都生效，要么都不生效。
+      this.db.transaction(() => {
+        for (const row of this.listAccounts.all()) {
+          let before;
+          try { before = normalizeAdminPermissions(JSON.parse(row.permissions || "[]")); } catch { continue; }
+          const added = Object.keys(SPLIT_PERMISSION_CARRIED_FROM).filter((split) => before.includes(SPLIT_PERMISSION_CARRIED_FROM[split]) && !before.includes(split));
+          if (!added.length) continue;
+          updatePermissions.run(JSON.stringify(normalizeAdminPermissions([...before, ...added])), row.id);
+          this.insertAudit.run(...this.normalizeAudit({ username: "system", action: PERMISSION_SPLIT_AUDIT_ACTION, status: 200, target: row.username,
+            detail: JSON.stringify({ reason: "campus-network.manage split from storage.manage", before, added }) }));
+        }
+        this.db.pragma(`user_version = ${PERMISSION_SPLIT_MARKER}`);
+      })();
+    } catch (error) {
+      console.warn(`split permission carry-over skipped: ${error.message}`);
+    }
   }
 
   #secureDatabaseFiles() {

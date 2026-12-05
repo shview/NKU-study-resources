@@ -15,9 +15,25 @@ const amounts = (Array.isArray(donate.amounts) ? donate.amounts : DEFAULT_DONATE
   .map((value) => Number(value))
   .filter((value) => Number.isFinite(value) && value >= 1 && value <= 10000)
   .slice(0, 6);
+// 其他捐赠方式（如微信/支付宝收款码）与资金去向公示：由管理员在后台登记，随捐助页发布。
+const directPay = String(donate.directPay ?? "").trim();
+const ledger = (Array.isArray(donate.fundLedger) ? donate.fundLedger : [])
+  .map((raw) => ({
+    date: String(raw?.date ?? "").slice(0, 10),
+    type: raw?.type === "income" ? "income" : "expense",
+    item: String(raw?.item ?? "").trim(),
+    amount: Number(raw?.amount),
+    note: String(raw?.note ?? "").trim(),
+  }))
+  .filter((entry) => entry.item && Number.isFinite(entry.amount) && entry.amount > 0)
+  .sort((a, b) => b.date.localeCompare(a.date));
+const sumOf = (type: string) => ledger.filter((entry) => entry.type === type).reduce((sum, entry) => sum + entry.amount, 0);
+const incomeTotal = sumOf("income");
+const expenseTotal = sumOf("expense");
+const money = (value: number) => value.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 ---
 
-<Layout title={donate.title || "捐助支持"} eyebrow="Donate">
+<Layout title={donate.title || "捐助支持"} eyebrow="Donate" description="捐赠支持 NKUStudy：服务器与存储成本由捐赠覆盖，查看捐赠方式、金额选项与资金使用情况。">
   <section class="content">
     <article class="panel">
       <div class="panel-header split-header">
@@ -28,6 +44,14 @@ const amounts = (Array.isArray(donate.amounts) ? donate.amounts : DEFAULT_DONATE
       </div>
       <div class="panel-body">
         <div class="markdown-body" set:html={markdownToHtml(donate.content || "")} />
+
+        {directPay && (
+          <section class="donate-direct" aria-label="其他捐赠方式">
+            <h3>其他捐赠方式</h3>
+            <div class="markdown-body" set:html={markdownToHtml(directPay)} />
+            <p class="donate-note">收款方式由管理员公布；付款前请确认浏览器地址栏为本站官方域名。</p>
+          </section>
+        )}
 
         <div class="donate-box" id="donate-box" data-amounts={amounts.join(",")}>
           <h3>选择捐助金额</h3>
@@ -52,9 +76,37 @@ const amounts = (Array.isArray(donate.amounts) ? donate.amounts : DEFAULT_DONATE
             <p id="donate-qr-hint" style="font-size:13px;color:var(--muted);margin:8px 0 0;">请使用微信扫码完成支付</p>
           </div>
           <div class="donate-records" id="donate-records">
-            <h3>捐赠记录与资金去向</h3>
+            <h3>捐赠记录</h3>
             <div id="donate-records-table"></div>
           </div>
+          {/* 没有登记任何公示记录时整块不显示：不在页面上替项目负责人做出“定期公示”的承诺。 */}
+          {ledger.length > 0 && (
+            <div class="donate-ledger" aria-label="资金去向公示">
+              <h3>资金去向公示</h3>
+              <div class="donate-ledger-summary">
+                <span>收入合计 <b>¥ {money(incomeTotal)}</b></span>
+                <span>支出合计 <b>¥ {money(expenseTotal)}</b></span>
+                <span>结余 <b>¥ {money(incomeTotal - expenseTotal)}</b></span>
+              </div>
+              <div class="donate-ledger-table">
+                <table>
+                  <thead><tr><th>日期</th><th>类型</th><th>项目</th><th>金额（元）</th><th>备注</th></tr></thead>
+                  <tbody>
+                    {ledger.map((entry) => (
+                      <tr>
+                        <td>{entry.date}</td>
+                        <td><span class:list={["donate-ledger-type", entry.type]}>{entry.type === "income" ? "收入" : "支出"}</span></td>
+                        <td>{entry.item}</td>
+                        <td class="donate-ledger-amount">{money(entry.amount)}</td>
+                        <td>{entry.note}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <p class="donate-note">由管理员手动登记，随捐助页发布更新；对账目有疑问可通过问题反馈提出。</p>
+            </div>
+          )}
         </div>
       </div>
     </article>
@@ -66,7 +118,7 @@ const amounts = (Array.isArray(donate.amounts) ? donate.amounts : DEFAULT_DONATE
   .donate-box h3 { margin: 0 0 14px; }
   .donate-amounts { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
   .donate-amount-chip { min-width: 84px; padding: 10px 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--text); font-weight: 700; cursor: pointer; text-align: center; }
-  .donate-amount-chip.active { border-color: var(--primary); color: var(--primary); background: #eef2ff; }
+  .donate-amount-chip.active { border-color: var(--primary); color: var(--primary); background: var(--primary-soft-bg); }
   .donate-custom { margin-bottom: 14px; font-size: 13px; color: #475569; display: grid; gap: 6px; }
   .donate-custom input { width: 100%; min-height: 40px; padding: 9px 11px; color: var(--text); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); font: inherit; box-sizing: border-box; }
   .donate-qr { margin-top: 18px; text-align: center; }
@@ -76,17 +128,35 @@ const amounts = (Array.isArray(donate.amounts) ? donate.amounts : DEFAULT_DONATE
   .donate-records table { width: 100%; border-collapse: collapse; font-size: 14px; }
   .donate-records th, .donate-records td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; }
   .donate-records th { background: var(--surface-soft); }
+  .donate-note { margin: 10px 0 0; font-size: 13px; color: var(--muted); line-height: 1.7; }
+  .donate-direct { margin-top: 22px; padding: 18px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-soft); }
+  .donate-direct h3 { margin: 0 0 12px; }
+  .donate-direct :global(.markdown-body img) { max-width: 260px; }
+  .donate-ledger { margin-top: 26px; border-top: 1px solid var(--line); padding-top: 18px; }
+  .donate-ledger h3 { margin: 0 0 12px; }
+  .donate-ledger-summary { display: flex; flex-wrap: wrap; gap: 8px 22px; margin-bottom: 12px; font-size: 14px; color: var(--muted); }
+  .donate-ledger-summary b { color: var(--text); font-variant-numeric: tabular-nums; }
+  .donate-ledger-table { overflow-x: auto; }
+  .donate-ledger table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .donate-ledger th, .donate-ledger td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; }
+  .donate-ledger th { background: var(--surface-soft); white-space: nowrap; }
+  .donate-ledger-amount { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .donate-ledger-type { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 650; }
+  .donate-ledger-type.income { color: #15803d; background: rgba(21, 128, 61, 0.1); }
+  .donate-ledger-type.expense { color: var(--warning); background: color-mix(in srgb, var(--warning) 12%, transparent); }
 </style>
 
 <script is:inline src="/qrcode-generator.js"></script>
 <script>
-  const box = document.querySelector("#donate-box");
-  const statusEl = document.querySelector("#donate-status");
+  import { requireElement, errorMessage } from "../lib/browser-dom";
+  type DonateRecord = { date: string; nickname: string; usage: string };
+  const box = requireElement("#donate-box", HTMLElement);
+  const statusEl = requireElement("#donate-status", HTMLElement);
   const amounts = String(box?.dataset.amounts || "5,10,15").split(",").map(Number).filter(Boolean);
   let selected = amounts[0] || 0;
-  let pollTimer = null;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
 
-  const chipsWrap = document.querySelector("#donate-amounts");
+  const chipsWrap = requireElement("#donate-amounts", HTMLElement);
   amounts.forEach((value, index) => {
     const chip = document.createElement("button");
     chip.type = "button";
@@ -101,15 +171,15 @@ const amounts = (Array.isArray(donate.amounts) ? donate.amounts : DEFAULT_DONATE
     chipsWrap.append(chip);
   });
 
-  const customInput = document.querySelector("#donate-custom-input");
+  const customInput = requireElement("#donate-custom-input", HTMLInputElement);
   customInput?.addEventListener("input", () => {
     selected = 0;
     chipsWrap.querySelectorAll(".donate-amount-chip").forEach((item) => item.classList.remove("active"));
   });
 
-  const qrWrap = document.querySelector("#donate-qr");
-  const qrCanvas = document.querySelector("#donate-qr-canvas");
-  const qrAmount = document.querySelector("#donate-qr-amount");
+  const qrWrap = requireElement("#donate-qr", HTMLElement);
+  const qrCanvas = requireElement("#donate-qr-canvas", HTMLElement);
+  const qrAmount = requireElement("#donate-qr-amount", HTMLElement);
 
   async function checkPayEnabled() {
     try {
@@ -132,15 +202,15 @@ const amounts = (Array.isArray(donate.amounts) ? donate.amounts : DEFAULT_DONATE
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           amount,
-          nickname: document.querySelector("#donate-nickname")?.value.trim().slice(0, 32) || "",
-          remark: document.querySelector("#donate-remark")?.value.trim().slice(0, 200) || "",
+          nickname: document.querySelector<HTMLInputElement>("#donate-nickname")?.value.trim().slice(0, 32) || "",
+          remark: document.querySelector<HTMLInputElement>("#donate-remark")?.value.trim().slice(0, 200) || "",
         }),
       });
       const data = await response.json();
       if (!response.ok || data.code !== 0) throw new Error(data.message || "下单失败");
       const { code_url: codeUrl, out_trade_no: outTradeNo } = data.data;
       qrCanvas.innerHTML = "";
-      // @ts-ignore vendor UMD
+      if (typeof window.qrcode !== "function") throw new Error("二维码组件尚未加载，请稍后重试");
       const qr = window.qrcode(0, "M");
       qr.addData(codeUrl);
       qr.make();
@@ -150,7 +220,7 @@ const amounts = (Array.isArray(donate.amounts) ? donate.amounts : DEFAULT_DONATE
       statusEl.textContent = "";
       pollStatus(outTradeNo);
     } catch (error) {
-      statusEl.textContent = error.message || "下单失败，请稍后重试";
+      statusEl.textContent = errorMessage(error, "下单失败，请稍后重试");
     }
   });
 
@@ -158,8 +228,8 @@ const amounts = (Array.isArray(donate.amounts) ? donate.amounts : DEFAULT_DONATE
     try {
       const response = await fetch("/api/v1/donate");
       const data = await response.json();
-      const records = Array.isArray(data?.data?.records) ? data.data.records : [];
-      const table = document.querySelector("#donate-records-table");
+      const records: DonateRecord[] = Array.isArray(data?.data?.records) ? data.data.records : [];
+      const table = requireElement("#donate-records-table", HTMLElement);
       if (!records.length) {
         table.innerHTML = '<p style="font-size:13px;color:var(--muted);margin:0;">暂无捐赠记录，成为第一位支持者吧。</p>';
         return;
@@ -170,18 +240,30 @@ const amounts = (Array.isArray(donate.amounts) ? donate.amounts : DEFAULT_DONATE
   }
   loadRecords();
 
-  function pollStatus(outTradeNo) {
+  function stopPolling() {
     if (pollTimer) clearInterval(pollTimer);
+    pollTimer = null;
+  }
+
+  function pollStatus(outTradeNo: string) {
+    stopPolling();
     pollTimer = setInterval(async () => {
       try {
         const response = await fetch(`/api/v1/donate/order-status?out_trade_no=${encodeURIComponent(outTradeNo)}`);
         const data = await response.json();
-        if (response.ok && data.data?.status === "paid") {
-          clearInterval(pollTimer);
+        const status = response.ok ? data.data?.status : undefined;
+        if (status === "paid") {
+          stopPolling();
           qrWrap.hidden = true;
           statusEl.style.color = "#16a34a";
           statusEl.textContent = "支付成功，感谢你对 NKUStudy 的支持！";
           loadRecords();
+        } else if (status === "closed") {
+          // 超时未付已被服务端关闭：二维码已失效，停止轮询并提示重新发起
+          stopPolling();
+          qrWrap.hidden = true;
+          statusEl.style.color = "var(--muted)";
+          statusEl.textContent = "订单已超时关闭，请重新发起捐赠";
         }
       } catch {}
     }, 2500);

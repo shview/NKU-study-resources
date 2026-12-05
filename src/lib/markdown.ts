@@ -7,11 +7,11 @@ const markdown = new MarkdownIt({
 });
 
 // 内容图片按需定宽：`![说明](url#w240)` 渲染为 width=240；片段不参与请求，不影响加载。
-const defaultImageRender = markdown.renderer.rules.image;
+const defaultImageRender = markdown.renderer.rules.image ?? ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
 markdown.renderer.rules.image = (tokens, idx, options, env, self) => {
   const token = tokens[idx];
   const srcIndex = token.attrIndex("src");
-  if (srcIndex >= 0) {
+  if (srcIndex >= 0 && token.attrs) {
     const src = String(token.attrs[srcIndex][1] || "");
     const match = src.match(/#w([1-9]\d{0,3})$/);
     if (match) {
@@ -41,4 +41,22 @@ export function normalizeMarkdown(value = "") {
 
 export function markdownToHtml(value = "") {
   return markdown.render(normalizeMarkdown(value));
+}
+
+/**
+ * 把 Markdown 压成一行纯文本，用于列表摘要、页面描述这类放不下格式的地方。
+ * 与正文走同一个渲染器再去掉标签：链接只留文字，代码、表格、引用都只剩内容。
+ */
+export function markdownToPlainText(value = "") {
+  return markdown.render(normalizeMarkdown(value))
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/<\/(td|th|li|p|h[1-6]|blockquote|tr)>/gi, " ")
+    .replace(/<[^>]+>/g, "")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&#39;", "'")
+    .replaceAll("&amp;", "&")
+    .replace(/\s+/g, " ")
+    .trim();
 }

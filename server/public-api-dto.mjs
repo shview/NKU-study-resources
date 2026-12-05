@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { strictR2BasePath, strictR2Path } from "./r2-mutation-plan.mjs";
+import { countsTowardScore, isReviewPublicEligible, isScoreExcluded } from "./moderation-model.mjs";
 
-const APPROVED_STATUSES = new Set(["approved", "通过"]);
 const BLOCKED_META_TAG = "无固定年级";
 
 function text(value, max = 2000) {
@@ -24,7 +24,7 @@ export function isVisibleCourseMetaTag(manifest, course, value) {
 }
 
 function approvedReview(review) {
-  return APPROVED_STATUSES.has(text(review?.status, 20)) && review?.hidden !== true;
+  return isReviewPublicEligible(review);
 }
 
 export function normalizeReviewKeyPart(value) {
@@ -109,6 +109,8 @@ export function publicReviewDto(review, { viewerId = null } = {}) {
     helpful_count: Math.max(0, Number(review.helpfulCount || 0) || 0),
     viewer_reaction: viewerId && helpfulBy.includes(Number(viewerId)) ? "up" : null,
     created_at: text(review.createdAt, 80),
+    // 管理员标记「不计入均分」：评价照常展示，但不进入均分、评分分布与评价数。
+    score_excluded: isScoreExcluded(review),
   };
 }
 
@@ -140,24 +142,30 @@ export function buildReviewGroups(manifest, reviewData, courseCatalog = null, { 
     const course = resolveCourse(courseTitle);
     const catalogCourse = courseCatalog?.find?.(courseTitle) || null;
     if (!groups.has(key)) {
-      groups.set(key, { key, courseTitle, teacher, course, catalogCourse, reviews: [] });
+      // reviews 为全部公开评价（照常展示）；scored 为计入均分的子集，供均分、分布与评价数使用。
+      groups.set(key, { key, courseTitle, teacher, course, catalogCourse, reviews: [], scored: [] });
     }
-    groups.get(key).reviews.push(publicReviewDto(review, { viewerId }));
+    const group = groups.get(key);
+    const dto = publicReviewDto(review, { viewerId });
+    group.reviews.push(dto);
+    // 评分口径统一走 moderation-model 的 countsTowardScore，避免与构建期聚合漂移。
+    if (countsTowardScore(review)) group.scored.push(dto);
   }
   for (const group of groups.values()) {
     group.reviews.sort((left, right) => right.created_at.localeCompare(left.created_at) || left.id.localeCompare(right.id));
   }
   return [...groups.values()].sort((left, right) => {
-    const leftRatings = left.reviews.map((review) => review.rating).filter((rating) => rating >= 1 && rating <= 5);
-    const rightRatings = right.reviews.map((review) => review.rating).filter((rating) => rating >= 1 && rating <= 5);
+    const leftRatings = left.scored.map((review) => review.rating).filter((rating) => rating >= 1 && rating <= 5);
+    const rightRatings = right.scored.map((review) => review.rating).filter((rating) => rating >= 1 && rating <= 5);
     const leftAverage = leftRatings.length ? leftRatings.reduce((sum, rating) => sum + rating, 0) / leftRatings.length : 0;
     const rightAverage = rightRatings.length ? rightRatings.reduce((sum, rating) => sum + rating, 0) / rightRatings.length : 0;
-    return right.reviews.length - left.reviews.length || rightAverage - leftAverage || `${left.courseTitle}-${left.teacher}`.localeCompare(`${right.courseTitle}-${right.teacher}`, "zh-CN");
+    return right.scored.length - left.scored.length || rightAverage - leftAverage || `${left.courseTitle}-${left.teacher}`.localeCompare(`${right.courseTitle}-${right.teacher}`, "zh-CN");
   });
 }
 
 export function publicReviewGroupDto(group, { includeReviews = false } = {}) {
-  const ratings = group.reviews.map((review) => review.rating).filter((value) => value >= 1 && value <= 5);
+  // 仅「计入均分」的评价进入评分聚合；被排除的评价仍保留在 items 中展示。
+  const ratings = group.scored.map((review) => review.rating).filter((value) => value >= 1 && value <= 5);
   const dto = {
     group_key: group.key,
     course_id: group.course?.uid || null,
@@ -167,7 +175,7 @@ export function publicReviewGroupDto(group, { includeReviews = false } = {}) {
     matched: Boolean(group.course),
     // course_title 提交路径覆盖全部已有评价组，因此所有组都可投稿
     submittable: true,
-    review_count: group.reviews.length,
+    review_count: group.scored.length,
     rating_average: ratings.length ? Number((ratings.reduce((sum, value) => sum + value, 0) / ratings.length).toFixed(1)) : null,
   };
   if (includeReviews) dto.items = group.reviews;
@@ -182,14 +190,14 @@ function teacherGroupsFor(course, reviewGroups) {
       group_key: group.key,
       teacher_name: group.teacher,
       teacher_name_short: Array.from(group.teacher).slice(-2).join(""),
-      review_count: group.reviews.length,
+      review_count: group.scored.length,
     }));
 }
 
 function courseRating(course, reviewGroups) {
   const ratings = reviewGroups
     .filter((group) => group.course?.uid === course.uid)
-    .flatMap((group) => group.reviews.map((review) => review.rating))
+    .flatMap((group) => group.scored.map((review) => review.rating))
     .filter((rating) => rating >= 1 && rating <= 5);
   return {
     average: ratings.length ? Number((ratings.reduce((sum, rating) => sum + rating, 0) / ratings.length).toFixed(1)) : null,

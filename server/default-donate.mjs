@@ -35,4 +35,9 @@ export const DEFAULT_DONATE_CONTENT = Object.freeze({
   ].join("\n"),
   amounts: DEFAULT_DONATE_AMOUNTS,
   records: [],
+  // 其他捐赠方式（Markdown，可插入微信/支付宝收款码图片），留空则不显示。
+  directPay: "",
+  // 资金去向公示：[{ date, type: "income"|"expense", item, amount, note }]，由管理员登记。
+  // 给空数组标上元素类型：否则类型检查会把它推断成 never[]，构建捐助页时逐项取字段的代码全部报错。
+  fundLedger: /** @type {Record<string, unknown>[]} */ ([]),
 });

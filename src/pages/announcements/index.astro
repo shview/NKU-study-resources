@@ -1,0 +1,74 @@
+---
+import Layout from "../../layouts/Layout.astro";
+import { readOptionalBuildData } from "../../lib/runtime-data";
+import { markdownToHtml } from "../../lib/markdown";
+import { normalizeAnnouncements, publishedAnnouncements } from "../../../server/announcements-model.mjs";
+
+// 公告页：构建期从 announcements.json 读取已发布的公告（新的在前）。还没有保存过公告时是空列表。
+const announcements = normalizeAnnouncements(readOptionalBuildData("announcements.json"));
+const items = publishedAnnouncements(announcements);
+const tags = [...new Set(items.flatMap((item) => item.tags))];
+const formatDate = (iso: string) => new Date(iso).toLocaleDateString("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "long", day: "numeric" });
+---
+
+<Layout title="公告" eyebrow="Announcements" description="NKUStudy 公告与更新日志：功能更新、维护通知与站点动态。">
+  <section class="content">
+    <article class="panel">
+      <div class="panel-header">
+        <div>
+          <h2>公告</h2>
+          <div class="muted">功能更新、维护通知与站点动态，新的在前。</div>
+        </div>
+      </div>
+      <div class="panel-body">
+        {tags.length > 0 && (
+          <div class="announcement-filter" id="announcement-filter" role="group" aria-label="按标签筛选">
+            <button class="tag" type="button" data-tag="" data-active="true">全部 <span class="muted">{items.length}</span></button>
+            {tags.map((tag) => (
+              <button class="tag" type="button" data-tag={tag} data-active="false">
+                {tag} <span class="muted">{items.filter((item) => item.tags.includes(tag)).length}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        {items.length === 0 ? (
+          <p class="empty">暂时没有公告。</p>
+        ) : (
+          <div class="announcement-list" id="announcement-list">
+            {items.map((item) => (
+              <article class="announcement-item" id={item.id} data-tags={item.tags.join("|")}>
+                <div class="announcement-item-head">
+                  <time class="announcement-item-date" datetime={item.publishedAt}>{formatDate(item.publishedAt)}</time>
+                  {item.tags.map((tag) => <span class="tag">{tag}</span>)}
+                </div>
+                <h2>{item.title}</h2>
+                <div class="markdown-body" set:html={markdownToHtml(item.content)} />
+              </article>
+            ))}
+          </div>
+        )}
+      </div>
+    </article>
+  </section>
+</Layout>
+
+<script>
+  // 按标签筛选只切换显示，不发请求；?tag=xxx 可以直接定位到某个标签。
+  const filter = document.querySelector<HTMLElement>("#announcement-filter");
+  const list = document.querySelector<HTMLElement>("#announcement-list");
+  if (filter && list) {
+    const buttons = Array.from(filter.querySelectorAll<HTMLButtonElement>("button[data-tag]"));
+    const apply = (tag: string) => {
+      for (const item of list.querySelectorAll<HTMLElement>(".announcement-item")) {
+        item.hidden = Boolean(tag) && !(item.dataset.tags || "").split("|").includes(tag);
+      }
+      for (const button of buttons) button.dataset.active = (button.dataset.tag || "") === tag ? "true" : "false";
+    };
+    filter.addEventListener("click", (event) => {
+      const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-tag]");
+      if (button) apply(button.dataset.tag || "");
+    });
+    const requested = new URLSearchParams(location.search).get("tag");
+    if (requested && buttons.some((button) => button.dataset.tag === requested)) apply(requested);
+  }
+</script>

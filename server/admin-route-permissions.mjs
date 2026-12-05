@@ -11,12 +11,17 @@ const DISABLED = "__disabled__";
 
 export const ADMIN_ROUTE_PERMISSIONS = Object.freeze({
   // 内容（读）
+  "GET /admin-api/admin-guide": AUTH,
   "GET /admin-api/about": "content.read",
+  "GET /admin-api/campus-map-page": "content.read",
   "GET /admin-api/donate": "content.read",
   "GET /admin-api/donate-stats": "content.read",
   "GET /admin-api/editor-settings": "content.read",
   "GET /admin-api/feedback": "content.read",
   "GET /admin-api/footer": "content.read",
+  "GET /admin-api/watermark": "content.read",
+  "GET /admin-api/announcements": "content.read",
+  "GET /admin-api/mp-announcements": "content.read",
   "GET /admin-api/home": "content.read",
   "GET /admin-api/links": "content.read",
   "GET /admin-api/manifest": "content.read",
@@ -28,13 +33,23 @@ export const ADMIN_ROUTE_PERMISSIONS = Object.freeze({
   "GET /admin-api/privacy": "content.read",
   // 内容（写/发布）
   "POST /admin-api/about": "content.edit",
+  "POST /admin-api/campus-map-page": "content.edit",
   "POST /admin-api/catalog/courses": "content.edit",
   "POST /admin-api/catalog/import-courses": "content.edit",
   "POST /admin-api/content-images": "content.edit",
   "POST /admin-api/content-images/cleanup": "content.edit",
   "POST /admin-api/donate": "content.edit",
   "POST /admin-api/editor-settings": "content.edit",
+  "POST /admin-api/site-icon": "content.edit",
+  "DELETE /admin-api/site-icon": "content.edit",
+  "GET /admin-api/theme-settings": "content.read",
+  "POST /admin-api/theme-settings": "content.edit",
+  "DELETE /admin-api/theme-settings": "content.edit",
+  "POST /admin-api/admin-guide": "content.edit",
   "POST /admin-api/footer": "content.edit",
+  "POST /admin-api/watermark": "content.edit",
+  "POST /admin-api/announcements": "content.edit",
+  "POST /admin-api/mp-announcements": "content.edit",
   "POST /admin-api/home": "content.edit",
   "POST /admin-api/links": "content.edit",
   "POST /admin-api/manifest": "content.edit",
@@ -51,6 +66,9 @@ export const ADMIN_ROUTE_PERMISSIONS = Object.freeze({
   "POST /admin-api/r2-publish": "storage.manage",
   "POST /admin-api/sync-r2": "storage.manage",
   "POST /admin-api/sync-r2-all": "storage.manage",
+  // 校园网下载限制：决定谁能下载课程文件的站点级访问策略，独立于 R2 发布/同步（2026-12-04 拆分）
+  "GET /admin-api/campus-network": "campus-network.manage",
+  "PUT /admin-api/campus-network": "campus-network.manage",
   // 账号与权限
   "GET /admin-api/accounts": "accounts.manage",
   "POST /admin-api/accounts": "accounts.manage",
@@ -77,10 +95,18 @@ export const ADMIN_ROUTE_PERMISSIONS = Object.freeze({
   "POST /admin-api/notify-settings": "backup.manage",
   "POST /admin-api/notify-bots": "backup.manage",
   "POST /admin-api/notify-test": "backup.manage",
+  "PATCH /admin-api/feedback/settings": "content.moderate",
+  "GET /admin-api/feedback/:id": "content.read",
+  "PATCH /admin-api/feedback/:id": "content.moderate",
+  "PATCH /admin-api/reviews/settings": "content.edit",
+  "GET /admin-api/reviews/:id": "content.read",
+  "PATCH /admin-api/reviews/:id": "content.edit",
   // 审计与依法调取
-  "GET /admin-api/audit": "audit.read",
-  "GET /admin-api/law-query": "law.manage",
-  "GET /admin-api/law-export": "law.manage",
+  // C-08: every enabled administrator; no additional query/export role.
+  "GET /admin-api/audit": AUTH,
+  "GET /admin-api/law-query": AUTH,
+  "GET /admin-api/law-export": AUTH,
+  "GET /admin-api/law-logs": AUTH,
 });
 
 const VALID = new Set([...ADMIN_PERMISSION_POINTS, AUTH, DISABLED]);

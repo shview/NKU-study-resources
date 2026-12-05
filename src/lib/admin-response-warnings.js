@@ -1,6 +1,7 @@
 export function responseWarnings(data) {
-  return [data?.warnings, data?.cleanupWarnings]
-    .flatMap((warnings) => Array.isArray(warnings) ? warnings : [])
+  // contentImageWarning 是单个字符串（保存后清理未引用图片失败的提示），其余两个字段是数组。
+  return [data?.warnings, data?.cleanupWarnings, data?.contentImageWarning]
+    .flatMap((warnings) => Array.isArray(warnings) ? warnings : [warnings])
     .filter((warning) => typeof warning === "string" && warning);
 }
 

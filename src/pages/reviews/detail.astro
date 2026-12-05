@@ -2,27 +2,35 @@
 import Layout from "../../layouts/Layout.astro";
 ---
 
-<Layout title="评价详情" eyebrow="Review Detail">
-  <section class="content">
+<Layout title="课程评价" eyebrow="Review Detail" noindex>
+  <section class="content review-detail-page">
+    <nav class="review-breadcrumb" aria-label="位置">
+      <a href="/reviews/">课程评价</a>
+      <span aria-hidden="true">/</span>
+      <span id="review-breadcrumb-current" aria-current="page">评价详情</span>
+    </nav>
+
     <div class="panel">
       <div class="panel-header review-detail-head">
         <div>
           <h2 id="review-detail-title">评价详情</h2>
           <p class="muted" id="review-detail-teacher"></p>
         </div>
-        <a class="button secondary" href="/reviews/">返回评价索引</a>
+        <a class="button secondary" href="/reviews/">返回课程评价</a>
       </div>
-      <div class="panel-body review-summary-grid" id="review-summary">
-        <p class="empty">正在加载评价。</p>
+      <div class="panel-body">
+        <div class="review-summary-grid" id="review-summary">
+          <p class="empty">正在加载评价。</p>
+        </div>
+        <div class="review-teacher-nav" id="review-teacher-nav" hidden></div>
       </div>
     </div>
 
-    <div class="panel" style="margin-top: 20px;">
+    <div class="panel" style="margin-top: 16px;">
       <div class="panel-header review-head">
         <h2>全部评价</h2>
         <div class="review-submit-shortcut">
           <a class="button" id="detail-submit-review" href="/reviews/#submit">提交新的评价</a>
-          <small class="muted">针对本课程与老师</small>
         </div>
       </div>
       <div class="panel-body">
@@ -53,28 +61,45 @@ import Layout from "../../layouts/Layout.astro";
   <script>
     import MarkdownIt from "markdown-it";
     import { normalizeMarkdown } from "../../lib/markdown";
+    import { countsTowardScore, readPublicReviewList, requiredReviewElement, reviewPageErrorMessage, scoreSample } from "../../lib/review-page-types";
+    import { averageOf, normalizeKeyPart, teacherPath } from "../../lib/review-courses";
+    import type { PublicReview } from "../../lib/review-page-types";
 
     const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true });
-    const titleEl = document.querySelector("#review-detail-title");
-    const teacherEl = document.querySelector("#review-detail-teacher");
-    const summaryEl = document.querySelector("#review-summary");
-    const listEl = document.querySelector("#review-detail-list");
-    const paginationEl = document.querySelector("#review-detail-pagination");
-    const submitLink = document.querySelector("#detail-submit-review");
-    const sortFieldEl = document.querySelector("#review-sort-field");
-    const sortOrderEl = document.querySelector("#review-sort-order");
+    const titleEl = requiredReviewElement("#review-detail-title", HTMLElement);
+    const teacherEl = requiredReviewElement("#review-detail-teacher", HTMLElement);
+    const breadcrumbEl = requiredReviewElement("#review-breadcrumb-current", HTMLElement);
+    const summaryEl = requiredReviewElement("#review-summary", HTMLElement);
+    const teacherNavEl = requiredReviewElement("#review-teacher-nav", HTMLElement);
+    const listEl = requiredReviewElement("#review-detail-list", HTMLElement);
+    const paginationEl = requiredReviewElement("#review-detail-pagination", HTMLElement);
+    const submitLink = requiredReviewElement("#detail-submit-review", HTMLAnchorElement);
+    const sortFieldEl = requiredReviewElement("#review-sort-field", HTMLSelectElement);
+    const sortOrderEl = requiredReviewElement("#review-sort-order", HTMLSelectElement);
     const pageSize = 10;
     let currentPage = 1;
-    let currentGroup = [];
-    let sortedGroup = [];
+    let currentGroup: PublicReview[] = [];
+    let sortedGroup: PublicReview[] = [];
 
-    const escapeHtml = (value) => String(value ?? "")
+    const escapeHtml = (value: unknown) => String(value ?? "")
       .replaceAll("&", "&amp;")
       .replaceAll("<", "&lt;")
       .replaceAll(">", "&gt;")
       .replaceAll('"', "&quot;")
       .replaceAll("'", "&#039;");
-    const markdownToHtml = (value = "") => markdown.render(normalizeMarkdown(value));
+    const markdownToHtml = (value: unknown = "") => markdown.render(normalizeMarkdown(String(value ?? "")));
+
+    // 与 src/components/Stars.astro 保持一致：均分按半颗星取整。
+    function starsHtml(value: number, large = false) {
+      const rounded = Math.round(Math.max(0, Math.min(5, Number(value) || 0)) * 2) / 2;
+      const text = `${rounded.toFixed(1)} / 5`;
+      return `<span class="stars${large ? " stars-lg" : ""}" style="--value:${rounded}" role="img" aria-label="${text}" title="${text}"><span class="stars-track" aria-hidden="true">★★★★★</span><span class="stars-fill" aria-hidden="true"><span class="stars-track">★★★★★</span></span></span>`;
+    }
+
+    // 索引链接使用归一化后的键；旧的书签可能是未归一化的“课程-老师”，两种都能打开。
+    function groupKey(review: Pick<PublicReview, "courseTitle" | "teacher">) {
+      return `${normalizeKeyPart(review.courseTitle)}-${normalizeKeyPart(review.teacher)}`;
+    }
 
     function keyFromLocation() {
       const params = new URLSearchParams(window.location.search);
@@ -87,29 +112,11 @@ import Layout from "../../layouts/Layout.astro";
       return "";
     }
 
-    function keyFor(review) {
-      return `${review.courseTitle}-${review.teacher}`;
-    }
-
-    function averageRating(items) {
-      if (!items.length) return 0;
-      const total = items.reduce((sum, review) => sum + Number(review.rating || 0), 0);
-      return total / items.length;
-    }
-
-    function ratingCounts(items) {
-      return items.reduce((counts, review) => {
-        const rating = Math.max(1, Math.min(5, Number(review.rating || 0)));
-        counts[rating] = (counts[rating] || 0) + 1;
-        return counts;
-      }, { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 });
-    }
-
-    function updateSubmitLink(review) {
+    function updateSubmitLink(review: PublicReview) {
       if (!review) return;
       const params = new URLSearchParams({
-        courseTitle: review.courseTitle || "",
-        teacher: review.teacher || "",
+        courseTitle: String(review.courseTitle || ""),
+        teacher: String(review.teacher || ""),
       });
       submitLink.href = `/reviews/?${params.toString()}#submit`;
     }
@@ -135,7 +142,7 @@ import Layout from "../../layouts/Layout.astro";
       return withOriginalIndex.map((entry) => entry.review);
     }
 
-    function floorNumberFor(review) {
+    function floorNumberFor(review: PublicReview) {
       const chronological = currentGroup
         .map((item, index) => ({ item, index }))
         .sort((left, right) => {
@@ -183,35 +190,67 @@ import Layout from "../../layouts/Layout.astro";
       sortedGroup = sortedReviews();
       const start = (currentPage - 1) * pageSize;
       const pageItems = sortedGroup.slice(start, start + pageSize);
-      listEl.innerHTML = pageItems.map((review) => {
-        const floor = floorNumberFor(review);
-        return `
-          <article class="review-card">
-            <div class="course-meta">
-              <span class="pill">${escapeHtml(review.courseTitle)}</span>
-              <span class="pill">${escapeHtml(review.teacher)}</span>
-              <span class="pill">${"★".repeat(Number(review.rating || 0))}</span>
-            </div>
-            <div class="markdown-body">${markdownToHtml(review.content)}</div>
-            <small class="muted review-card-foot">
-              <span>${escapeHtml(String(review.createdAt ?? "").slice(0, 10))}</span>
-              <strong class="floor-badge">${floor}F</strong>
-            </small>
-          </article>
-        `;
-      }).join("");
+      // 课程与老师在页头已经给出，卡片内不再重复；一行星级/日期/楼层 + 正文 + 举报入口。
+      listEl.innerHTML = pageItems.map((review) => `
+        <article class="review-card">
+          <div class="review-card-head">
+            ${starsHtml(Number(review.rating || 0))}
+            ${review.scoreExcluded === true ? '<span class="review-excluded" title="管理员已标记：这条评价不计入平均分">不计入均分</span>' : ""}
+            <time>${escapeHtml(String(review.createdAt ?? "").slice(0, 10))}</time>
+            <strong class="floor-badge">${floorNumberFor(review)}F</strong>
+          </div>
+          <div class="markdown-body">${markdownToHtml(review.content)}</div>
+          <small class="muted review-card-foot">
+            <a href="/report/?${escapeHtml(new URLSearchParams({ reportTarget: String(review.id || groupKey(review)), reportUrl: window.location.pathname + window.location.search }).toString())}">私密举报此评价</a>
+          </small>
+        </article>
+      `).join("");
       renderPagination();
     }
 
-    function renderGroup(group) {
+    // 同一门课的其他老师：在同一页面内切换，不必退回索引。
+    function renderTeacherNav(reviews: PublicReview[], currentKey: string) {
+      const groups = new Map<string, { key: string; teacher: string; ratings: number[] }>();
+      const current = reviews.find((review) => groupKey(review) === currentKey);
+      if (!current) {
+        teacherNavEl.hidden = true;
+        return;
+      }
+      const courseKey = normalizeKeyPart(current.courseTitle);
+      for (const review of reviews) {
+        if (normalizeKeyPart(review.courseTitle) !== courseKey) continue;
+        const key = groupKey(review);
+        const group = groups.get(key) ?? { key, teacher: String(review.teacher || ""), ratings: [] };
+        if (countsTowardScore(review)) group.ratings.push(Number(review.rating || 0));
+        groups.set(key, group);
+      }
+      if (groups.size <= 1) {
+        teacherNavEl.hidden = true;
+        return;
+      }
+      const siblings = [...groups.values()].sort((a, b) => b.ratings.length - a.ratings.length);
+      teacherNavEl.innerHTML = `<span>本课程的其他老师</span>` + siblings.map((group) => {
+        const score = `${escapeHtml(group.teacher)}${starsHtml(averageOf(group.ratings))}<b>${averageOf(group.ratings).toFixed(1)}</b><small>${group.ratings.length}</small>`;
+        return group.key === currentKey
+          ? `<span class="teacher-chip teacher-chip-current" aria-current="page">${score}</span>`
+          : `<a class="teacher-chip" href="${teacherPath(group)}">${score}</a>`;
+      }).join("");
+      teacherNavEl.hidden = false;
+    }
+
+    function renderGroup(group: PublicReview[], allReviews: PublicReview[], key: string) {
+      if (!group.length) return;
       currentGroup = group;
       currentPage = 1;
-      const average = averageRating(group);
-      const counts = ratingCounts(group);
+      // 「不计入均分」的评价仍留在 group 里展示，只从均分与评分分布中排除（与服务端同口径）。
+      const scored = scoreSample(group);
+      const average = averageOf(scored.map((review) => Number(review.rating || 0)));
+      const counts = ratingCounts(scored);
       const maxCount = Math.max(1, ...Object.values(counts));
       const first = group[0];
-      titleEl.textContent = first.courseTitle;
-      teacherEl.textContent = first.teacher;
+      titleEl.textContent = String(first.courseTitle ?? "");
+      teacherEl.textContent = `${String(first.teacher ?? "")} · 按时间与分数排序查看全部评价`;
+      breadcrumbEl.textContent = `${String(first.courseTitle ?? "")} / ${String(first.teacher ?? "")}`;
       document.title = `${first.courseTitle} / ${first.teacher} | NKUStudy`;
       updateSubmitLink(first);
 
@@ -219,14 +258,15 @@ import Layout from "../../layouts/Layout.astro";
         <div class="review-score-hero flat">
           <strong>${average.toFixed(1)}</strong>
           <span>
+            ${starsHtml(average, true)}
             <b>平均评分</b>
-            <small>${group.length} 人评价，由当前公开评价自动汇总。</small>
+            <small>${scored.length} 人评价，由当前公开评价自动汇总。</small>
           </span>
         </div>
         <div class="rating-bars" aria-label="评分分布">
           ${[5, 4, 3, 2, 1].map((rating) => `
             <div class="rating-row">
-              <span class="review-stars">${"★".repeat(rating)}</span>
+              <span>${rating} 星</span>
               <span class="rating-track">
                 <span style="width:${(counts[rating] / maxCount) * 100}%"></span>
               </span>
@@ -235,35 +275,47 @@ import Layout from "../../layouts/Layout.astro";
           `).join("")}
         </div>
       `;
-
+      renderTeacherNav(allReviews, key);
       renderReviewList();
     }
 
+    function ratingCounts(items: PublicReview[]) {
+      return items.reduce<Record<number, number>>((counts, review) => {
+        const rating = Math.max(1, Math.min(5, Number(review.rating || 0)));
+        counts[rating] = (counts[rating] || 0) + 1;
+        return counts;
+      }, { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 });
+    }
+
     async function loadDetail() {
-      const key = keyFromLocation();
-      if (!key) {
+      const rawKey = keyFromLocation();
+      if (!rawKey) {
         summaryEl.innerHTML = `<p class="empty">缺少评价索引。</p>`;
         listEl.innerHTML = "";
         submitLink.href = "/reviews/#submit";
         return;
       }
       try {
-        const response = await fetch("/review-api/reviews");
-        const data = await response.json();
-        const group = (data.reviews || []).filter((review) => keyFor(review) === key);
-        if (!group.length) {
+        const response = await fetch("/review-api/reviews", { cache: "no-store" });
+        if (!response.ok) throw new Error("评价加载失败，请稍后重试。");
+        const data = readPublicReviewList(await response.json());
+        const exact = data.reviews.filter((review) => groupKey(review) === rawKey);
+        const legacy = exact.length ? exact : data.reviews.filter((review) => normalizeKeyPart(`${review.courseTitle}-${review.teacher}`) === normalizeKeyPart(rawKey));
+        if (!legacy.length) {
           titleEl.textContent = "未找到评价";
-          teacherEl.textContent = key;
+          teacherEl.textContent = rawKey;
           summaryEl.innerHTML = `<p class="empty">还没有公开的评价，或该评价尚未通过审核。</p>`;
           listEl.innerHTML = "";
+          teacherNavEl.hidden = true;
           paginationEl.hidden = true;
           submitLink.href = "/reviews/#submit";
           return;
         }
-        renderGroup(group);
+        renderGroup(legacy, data.reviews, groupKey(legacy[0]));
       } catch (error) {
-        summaryEl.innerHTML = `<p class="empty">${escapeHtml(error.message || "评价加载失败。")}</p>`;
+        summaryEl.innerHTML = `<p class="empty">${escapeHtml(reviewPageErrorMessage(error, "评价加载失败。"))}</p>`;
         listEl.innerHTML = "";
+        teacherNavEl.hidden = true;
         paginationEl.hidden = true;
       }
     }

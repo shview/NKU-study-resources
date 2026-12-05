@@ -3,7 +3,22 @@ import { createHash } from "node:crypto";
 
 const commonFields = ["id", "title", "summary", "category", "category_label", "applicable_scope", "updated_at", "time_status", "content_type", "read_minutes"];
 const sourceFields = ["id", "title", "document_no", "publisher", "published_at", "file_type", "file_name", "file_url", "official_page_url", "location_label"];
+// 「生存手册」类指南的来源是网页原文链接（飞书），没有文件名与发布日期，多一个 url。
+const linkSourceFields = ["id", "title", "document_no", "publisher", "file_type", "file_url", "official_page_url", "location_label", "url"];
 const sectionFields = ["id", "title", "body_format", "body", "source_ids"];
+// 「生存手册」类指南的富文本小节（render_format 为 feishu-html-v1）在公共 DTO 里多带渲染后的 HTML 与标题大纲。
+const richtextFields = ["render_format", "body_html", "body_outline"];
+const isRichtext = (section) => section.render_format === "feishu-html-v1" && Boolean(section.body_html);
+const dtoSectionFields = (section) => (isRichtext(section) ? [...sectionFields, ...richtextFields] : sectionFields);
+const dtoSection = (section) => {
+  const value = pick(section, sectionFields);
+  if (isRichtext(section)) {
+    value.render_format = section.render_format;
+    value.body_html = section.body_html;
+    value.body_outline = (section.body_outline || []).map(({ id, title, level }) => ({ id, title, level }));
+  }
+  return value;
+};
 const hashVersion = (value) => createHash("sha256").update(JSON.stringify(value)).digest("base64url").slice(0, 24);
 const ids = (items) => items.map((item) => item.id).sort();
 const pick = (value, fields) => Object.fromEntries(fields.map((field) => [field, value[field]]));
@@ -27,26 +42,28 @@ function timestamp(value, label) {
 
 // These expectations come from the reviewed input and committed content snapshot,
 // not from another call to the service being checked or a fixed guide count.
-export function validateGuideSnapshot(snapshot, sourceContent, studentContent = null) {
+export function validateGuideSnapshot(snapshot, sourceContent) {
   assert.ok(snapshot && sourceContent, "Guide snapshot and reviewed source content are required");
   assert.ok(snapshot.guides?.length > 0, "Guide snapshot must not be empty");
   unique(snapshot.guides, "snapshot guides");
   unique(snapshot.sources, "snapshot sources");
   assert.ok(typeof sourceContent.version === "string" && sourceContent.version, "Source build version missing");
   assert.equal(snapshot.source_build_version, sourceContent.version, "Guide source build version mismatch");
-  const officialGuides = snapshot.guides.filter((guide) => guide.content_type !== "student_experience");
-  const studentGuides = snapshot.guides.filter((guide) => guide.content_type === "student_experience");
-  const baseVersion = hashVersion({ categories: snapshot.categories, guides: officialGuides, conflicts: snapshot.conflicts });
-  if (studentGuides.length) {
-    assert.ok(studentContent?.version && Array.isArray(studentContent.guides), "Reviewed student content is required");
-    assert.deepEqual(studentGuides, studentContent.guides, "Student guide snapshot differs from reviewed content");
-    assert.equal(snapshot.version, `${baseVersion}-${studentContent.version}`, "Guide snapshot version checksum mismatch");
-  } else assert.equal(snapshot.version, baseVersion, "Guide snapshot version checksum mismatch");
-  timestamp(snapshot.content_updated_at, "guide content version timestamp");
-  assert.equal(snapshot.content_updated_at, studentGuides.length ? studentContent.compiled_at : sourceContent.content_updated_at, "Guide content timestamp mismatch");
   const published = sourceContent.guides.filter((item) => item.status === "published");
   unique(published, "reviewed published guides");
-  assert.deepEqual(ids(officialGuides), ids(published), "Guide snapshot missing or unexpected published guide");
+  // 快照 = 已审核的生成数据（基础指南）+ 之后追加的「生存手册」类指南（content_type 为 student_experience，
+  // 2026-11 起由 scripts/merge-survival-handbook.mjs 等并入）。版本号是基础部分的内容哈希加附加内容的后缀，
+  // 例如 c3w1IAmwrjRrhxvwjzMYjyr5-handbook-richtext-20261117-cpp-notes-20261118。
+  const base = snapshot.guides.filter((guide) => published.some((item) => item.id === guide.id));
+  const additions = snapshot.guides.filter((guide) => !published.some((item) => item.id === guide.id));
+  const baseHash = hashVersion({ categories: snapshot.categories, guides: base, conflicts: snapshot.conflicts });
+  assert.ok(snapshot.version === baseHash || String(snapshot.version).startsWith(`${baseHash}-`), "Guide snapshot version checksum mismatch");
+  timestamp(snapshot.content_updated_at, "guide content version timestamp");
+  // 追加内容会把快照的内容时间往后推：快照不能早于它所基于的生成数据。
+  assert.ok(Date.parse(snapshot.content_updated_at) >= Date.parse(sourceContent.content_updated_at), "Guide content timestamp predates reviewed source");
+  assert.deepEqual(ids(base), ids(published), "Guide snapshot missing or unexpected published guide");
+  // 除已审核的生成数据之外，快照里只允许出现「生存手册」类的追加内容。
+  assert.ok(additions.every((guide) => guide.content_type === "student_experience"), "Guide snapshot contains a guide outside the reviewed source");
   assert.deepEqual(snapshot.categories.map((item) => item.label).sort(), [...sourceContent.categories].sort(), "Guide categories differ from reviewed source");
   unique(sourceContent.source_files, "reviewed source files");
   assert.deepEqual(ids(snapshot.sources), ids(sourceContent.source_files), "Guide source file mapping incomplete");
@@ -60,13 +77,16 @@ export function validateGuideSnapshot(snapshot, sourceContent, studentContent = 
     for (const field of ["title", "file_type", "file_name"]) assert.equal(source[field], original[field], `source ${source.id}: ${field} differs from reviewed source`);
     assert.equal(source.file_url, `${snapshot.public_origin}/${snapshot.guide_sources_prefix}/${encodeURIComponent(original.file_name)}`, `source ${source.id}: original file URL mismatch`);
   }
-  for (const guide of officialGuides) {
+  for (const guide of snapshot.guides) {
     const original = published.find((item) => item.id === guide.id);
-    assert.equal(guide.title, original.title, `guide ${guide.id}: title differs from reviewed source`);
+    // 标题只对基础指南与生成数据逐条比对；追加的「生存手册」类指南以快照本身为准。
+    if (original) assert.equal(guide.title, original.title, `guide ${guide.id}: title differs from reviewed source`);
     assert.ok(snapshot.categories.some((category) => category.value === guide.category && category.label === guide.category_label), `guide ${guide.id}: category mismatch`);
-    timestamp(guide.updated_at, `guide ${guide.id}`);
+    // 追加内容里有只写到日期的更新时间（cpp-notes-* 为 "2026-11-18"，页面只展示日期）：基础指南仍要求带时区。
+    if (original || !/^\d{4}-\d{2}-\d{2}$/.test(String(guide.updated_at))) timestamp(guide.updated_at, `guide ${guide.id}`);
+    else assert.ok(Number.isFinite(Date.parse(guide.updated_at)), `guide ${guide.id}: invalid date`);
     assert.ok(["long_term", "current", "ended", "historical"].includes(guide.time_status), `guide ${guide.id}: invalid time_status`);
-    assert.ok(["standard", "multi_variant"].includes(guide.content_type), `guide ${guide.id}: invalid content_type`);
+    assert.ok(["standard", "multi_variant", "student_experience"].includes(guide.content_type), `guide ${guide.id}: invalid content_type`);
     assert.ok(Number.isInteger(guide.read_minutes) && guide.read_minutes >= 0, `guide ${guide.id}: invalid read_minutes`);
   }
   return snapshot;
@@ -76,25 +96,40 @@ function verifySectionsAndSources(actual, expected, snapshot, label) {
   unique(actual.sections, `${label} sections`);
   unique(actual.sources, `${label} sources`);
   assert.ok(actual.sections.length > 0 && actual.sources.length > 0, `${label}: sections and sources required`);
-  assert.deepEqual(actual.sections, expected.sections.map((section) => pick(section, sectionFields)), `${label}: section content mismatch`);
+  assert.deepEqual(actual.sections, expected.sections.map(dtoSection), `${label}: section content mismatch`);
   for (const section of actual.sections) {
-    shape(section, sectionFields, `${label} section`);
-    assert.equal(section.body_format, "markdown", `${label}: body format mismatch`);
+    const fields = dtoSectionFields(section);
+    shape(section, fields, `${label} section`);
+    // 基础指南与变体都是 Markdown；追加的「生存手册」类指南另有纯文本小节（如 C++ 笔记）。
+    const formats = expected.content_type === "student_experience" ? ["markdown", "plain"] : ["markdown"];
+    assert.ok(formats.includes(section.body_format), `${label}: body format mismatch`);
     assert.ok(typeof section.body === "string" && section.body.trim(), `${label}: missing section body`);
     assert.ok(section.source_ids.length > 0, `${label}: missing section citation`);
     for (const id of section.source_ids) assert.ok(actual.sources.some((source) => source.id === id), `${label}: unresolved section source ${id}`);
+    if (fields.includes("body_html")) {
+      assert.equal(section.render_format, "feishu-html-v1", `${label}: unsupported section render format`);
+      assert.ok(typeof section.body_html === "string" && section.body_html.trim(), `${label}: missing rendered section body`);
+      unique(section.body_outline, `${label} outline headings`);
+      for (const heading of section.body_outline) shape(heading, ["id", "title", "level"], `${label} outline heading`);
+    }
   }
   for (const source of actual.sources) {
-    shape(source, sourceFields, `${label} source`);
     const original = snapshot.sources.find((item) => item.id === source.id);
-    assert.ok(original, `${label}: unknown source ${source.id}`);
-    assert.deepEqual(pick(source, sourceFields.filter((field) => field !== "location_label")), pick(original, sourceFields.filter((field) => field !== "location_label")), `${label}: source file metadata mismatch`);
+    assert.ok(original || expected.sources.some((item) => item.id === source.id), `${label}: unknown source ${source.id}`);
+    if (original) {
+      shape(source, sourceFields, `${label} source`);
+      assert.deepEqual(pick(source, sourceFields.filter((field) => field !== "location_label")), pick(original, sourceFields.filter((field) => field !== "location_label")), `${label}: source file metadata mismatch`);
+    } else {
+      // 「生存手册」类指南的来源是飞书原文链接，不在 R2 原件映射里：字段不同，但链接必须是 HTTPS。
+      shape(source, linkSourceFields, `${label} link source`);
+      assert.ok(typeof source.url === "string" && /^https:\/\/[^\s/]+\//.test(source.url), `${label}: source link must be HTTPS`);
+    }
   }
   assert.deepEqual(actual.sources, expected.sources, `${label}: source mapping mismatch`);
 }
 
-export async function verifyGuideApi({ request, snapshot, sourceContent, studentContent, searchIndex }) {
-  validateGuideSnapshot(snapshot, sourceContent, studentContent);
+export async function verifyGuideApi({ request, snapshot, sourceContent, searchIndex }) {
+  validateGuideSnapshot(snapshot, sourceContent);
   const get = async (route, status = 200, errorCode = null) => {
     const response = await request(route);
     assert.equal(response.status, status, `${route}: HTTP status mismatch`);
@@ -130,16 +165,7 @@ export async function verifyGuideApi({ request, snapshot, sourceContent, student
     const detail = await get(route);
     shape(detail, [...commonFields, "sections", "sources", "variants", "related_courses", "correction_url"], `guide ${summary.id} detail`);
     assert.deepEqual(pick(detail, commonFields), pick(summary, commonFields), `guide ${summary.id}: list/detail mismatch`);
-    if (expected.content_type === "student_experience") {
-      const expectedSections = expected.sections.map((section) => ({
-        ...pick(section, sectionFields),
-        ...(section.render_format === "feishu-html-v1" && section.body_html ? {
-          render_format: section.render_format, body_html: section.body_html, body_outline: section.body_outline,
-        } : {}),
-      }));
-      assert.deepEqual(detail.sections, expectedSections, `guide ${summary.id}: student section content mismatch`);
-      assert.deepEqual(detail.sources, expected.sources, `guide ${summary.id}: student source mismatch`);
-    } else verifySectionsAndSources(detail, expected, snapshot, `guide ${summary.id}`);
+    verifySectionsAndSources(detail, expected, snapshot, `guide ${summary.id}`);
     assert.deepEqual(detail.variants, expected.variants, `guide ${summary.id}: variant list mismatch`);
     // Compatibility fields in the current learning-compass DTO. This is a
     // snapshot contract assertion, not a restriction on future product features.

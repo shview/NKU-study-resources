@@ -2,6 +2,7 @@
 // answers help the reader, but never manufacture knowledge or routing hints.
 const STOP = new Set("什么 怎么 如何 是否 可以 需要 应该 哪个 哪里 时候 办理 申请 我的 学校 课程 同学 老师 我们 请问 一下 还是 以及 对于 这个 那个 如果 已经 没有 大学 具体 步骤 材料 要求 不同 哪些 信息 确认 规定 本科 本科生 南开 相关 问题 请列 列出 帮我 告诉 解释 说明".split(" "));
 const FOLLOW_UP = /^(那|那么|还有|然后|所以|其中|这|它|上述|刚才|继续|再|我是|我在|我们是|我想转|想转入|目标是)|具体|需要.{0,5}材料|哪些.{0,18}(要求|信息|变化|确认)|因年级|总结|步骤|详细|补充/;
+const ATTRIBUTE_FOLLOW_UP = /^(?:那)?(?:GPA(?:要求)?|绩点要求|申请期限|最多(?:可以)?申请几门(?:课程)?|超过.{1,10}(?:还)?可以)(?:是|有|要)?/i;
 const SHORT_FOLLOW_UP = /^(请问)?(多久|多长时间|什么时候(交|提交|申请|截止)?|几号(截止)?|有(什么|啥|哪些)限制|有什么要求|要(什么|哪些)材料|怎么(办|操作|申请)|可以吗|为什么|为什么不行)(呢|啊|吗)?[？?。!！]*$/;
 const SYNONYMS = [[/挂科|没过|不及格/g, "不合格 重修"], [/绩点|gpa|abcdf|abcd|等级制/gi, "成绩 GPA 等级"], [/复查|查分/g, "成绩复核"], [/转系|换专业/g, "转专业"], [/大物/g, "大学物理"], [/\bai\b|人工智能工具/gi, "AI 人工智能 工具"]];
 const normalize = value => String(value || "").normalize("NFKC").toLowerCase();
@@ -52,7 +53,8 @@ function guidesOf(chunks) {
 
 function guideScores(query, guides) {
   const explicit = guides.filter(guide => TOPICS[guide.guide_id]?.test(query));
-  const isGeneric = isFollowUp(query) && !explicit.length;
+  const isGeneric = (ATTRIBUTE_FOLLOW_UP.test(query) || (isFollowUp(query) && !explicit.length))
+    && !guides.some(guide => guide.guide_title && query.includes(guide.guide_title));
   if (isGeneric) return [];
   const terms = keywords(query).filter(term => !["专业", "年级", "学院", "使用", "规范"].includes(term) && !/^\d+$/.test(term));
   return guides.map(guide => {
@@ -63,7 +65,7 @@ function guideScores(query, guides) {
 }
 
 function isFollowUp(question) {
-  return FOLLOW_UP.test(question) || /^(目标|目前|现在|当前)/.test(question) || SHORT_FOLLOW_UP.test(question.trim()) || /学院|20\d{2}级/.test(question);
+  return ATTRIBUTE_FOLLOW_UP.test(question) || FOLLOW_UP.test(question) || /^(目标|目前|现在|当前)/.test(question) || SHORT_FOLLOW_UP.test(question.trim()) || /学院|20\d{2}级/.test(question);
 }
 
 function collegeConstraint(question, variants) {
@@ -99,13 +101,15 @@ function collegeConstraint(question, variants) {
   return { ids, hasSource };
 }
 
-export function resolveIntent(question, history, chunks) {
+export function resolveIntent(question, history, chunks, conflicts = []) {
   const guides = guidesOf(chunks);
   const users = history.map((message, index) => ({ ...message, index })).filter(message => message.role === "user");
   let topic = "", segment = [];
   for (const user of [...users, { content: question, index: history.length }]) {
     const ranked = guideScores(user.content, guides);
     let nextTopic = ranked[0]?.score > 0 ? ranked[0].guide.guide_id : "";
+    const conflict = conflicts.find(item => item.keywords.some(word => user.content.includes(word)));
+    if (conflict) nextTopic = `conflict:${conflict.keywords[0]}`;
     if (!nextTopic && topic) {
       const priorVariants = [...new Map(chunks.filter(chunk => chunk.guide_id === topic && chunk.variant_id).map(chunk => [chunk.variant_id, chunk])).values()];
       const constraint = collegeConstraint(user.content.normalize("NFKC"), priorVariants);
@@ -127,7 +131,8 @@ export function resolveIntent(question, history, chunks) {
   }
   // The latest explicit condition replaces that field only. Naming the same
   // topic does not erase the preceding college/year; a new topic does.
-  const variants = [...new Map(chunks.filter(chunk => chunk.guide_id === topic && chunk.variant_id).map(chunk => [chunk.variant_id, chunk])).values()];
+  const topicTitle = chunks.find(chunk => chunk.guide_id === topic)?.guide_title;
+  const variants = [...new Map(chunks.filter(chunk => (chunk.guide_id === topic || chunk.guide_title === topicTitle) && chunk.variant_id).map(chunk => [chunk.variant_id, chunk])).values()];
   let variantId = "", needsCollegeClarification = false, years = [];
   for (const user of segment) {
     const content = user.content.normalize("NFKC");
@@ -142,6 +147,10 @@ export function resolveIntent(question, history, chunks) {
   }
   return { query: segment.map(user => user.content).join("\n"), topic, variantId, years, needsCollegeClarification,
     history: history.slice(segment[0]?.index ?? history.length) };
+}
+
+export function explicitTopics(question, chunks) {
+  return guidesOf(chunks).filter(guide => TOPICS[guide.guide_id]?.test(question)).map(guide => guide.guide_id);
 }
 
 export function retrieveEvidence(intent, chunks, maxChunks = 6, maxChars = 24000) {

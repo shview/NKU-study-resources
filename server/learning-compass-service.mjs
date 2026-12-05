@@ -168,25 +168,28 @@ export function createLearningCompassService(snapshot) {
 
     /** 供 AI 问答（B 批）检索：返回全部 published 指南的逐字原文块投影。 */
     retrievalChunks() {
-      // Legacy snapshots are built from published guides only. Explicit drafts
-      // in newer snapshots must never become evidence.
       return snapshot.guides.filter((guide) => !guide.status || guide.status === "published").flatMap((guide) =>
-        (guide.retrieval || []).filter((chunk) => sourcesById.has(chunk.source_file_id)).map((chunk) => {
-          const variant = (guide.variant_details || []).find((item) => item.source_file_id === chunk.source_file_id);
-          return {
-            guide_id: guide.id,
-            guide_title: guide.title,
-            applicable_scope: guide.applicable_scope,
-            time_status: guide.time_status,
-            aliases: (guide.aliases || []).slice(),
-            variant_id: variant?.id || "",
-            variant_title: variant?.title || "",
-            chunk_id: chunk.id,
-            source_file_id: chunk.source_file_id,
-            location: chunk.location,
-            text: chunk.text,
-          };
-        }),
+        (guide.retrieval || []).filter((chunk) => sourcesById.has(chunk.source_file_id)).map((chunk) => ({
+          guide_id: guide.id,
+          guide_title: guide.title,
+          chunk_id: chunk.id,
+          source_file_id: chunk.source_file_id,
+          location: chunk.location,
+          text: chunk.text,
+          aliases: (guide.aliases || []).slice(),
+          applicable_scope: guide.applicable_scope,
+          time_status: guide.time_status,
+          ...(() => {
+            const variants = (guide.variant_details || []).filter((variant) =>
+              variant.source_file_id === chunk.source_file_id
+              || (variant.sections || []).some((section) => (section.source_ids || []).includes(chunk.source_file_id)));
+            return {
+              variant_id: variants.length === 1 ? variants[0].id : "",
+              variant_title: variants.length === 1 ? variants[0].title : "",
+              variant_ambiguous: variants.length > 1,
+            };
+          })(),
+        })),
       );
     },
 
@@ -194,6 +197,17 @@ export function createLearningCompassService(snapshot) {
     sourceFileById(sourceFileId) {
       const base = sourcesById.get(sourceFileId);
       return base ? { ...base } : null;
+    },
+
+    /** A download event names an unambiguous source actually exposed by a guide. */
+    publicDownloadSourceById(sourceId) {
+      const referenced = snapshot.guides.some((guide) => (guide.sources || []).some((source) => source.id === sourceId)
+        || (guide.variant_details || []).some((variant) => (variant.sections || []).some((section) => (section.source_ids || []).includes(sourceId))));
+      if (!referenced) return null;
+      const matches = [...(snapshot.sources || []), ...snapshot.guides.flatMap((guide) => guide.sources || [])]
+        .filter((source) => source.id === sourceId);
+      if (!matches.length || new Set(matches.map((source) => source.file_url)).size !== 1) return null;
+      return { id: sourceId, file_url: matches[0].file_url };
     },
 
     /** 供 AI 问答拒答：来源冲突主题关键词。 */

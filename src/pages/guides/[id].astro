@@ -1,22 +1,400 @@
 ---
-import Layout from '../../layouts/Layout.astro';
-import { markdownToHtml } from '../../lib/markdown';
-import snapshot from '../../../server/data/learning-compass-snapshot.json';
-export function getStaticPaths(){return snapshot.guides.map(guide=>({params:{id:guide.id},props:{guide}}));}
-const {guide}=Astro.props;
-const experience=guide.content_type==='student_experience';
+import Layout from "../../layouts/Layout.astro";
+import Icon from "../../components/Icon.astro";
+import { markdownToHtml } from "../../lib/markdown";
+import { clipDescription } from "../../lib/seo";
+import snapshot from "../../../server/data/learning-compass-snapshot.json";
+
+export function getStaticPaths() {
+  return snapshot.guides.map((guide, index) => ({ params: { id: guide.id }, props: { guide, index } }));
+}
+const { guide, index } = Astro.props;
+const experience = guide.content_type === "student_experience";
+const previous = snapshot.guides[index - 1];
+const next = snapshot.guides[index + 1];
+const updated = String(guide.updated_at).slice(0, 10);
+const readMinutes = Number(guide.read_minutes) || 0;
+const readTime = !readMinutes ? "" : readMinutes < 60 ? `约 ${readMinutes} 分钟` : readMinutes % 60 >= 30 ? `约 ${Math.floor(readMinutes / 60)} 小时 30 分钟` : `约 ${Math.floor(readMinutes / 60)} 小时`;
+const timeStatus = { current: "本学年适用", ended: "已结束" }[guide.time_status] ?? "";
+// 站内引用的指南图片统一走同源路径。
+const mediaUrl = (body: unknown) => String(body ?? "").replaceAll("https://nkustudy.top/guide-media/", "/guide-media/");
+// 学校文件的来源带文件地址或官网页面，学生经验的来源只有一个链接地址。
+const sourceUrl = (source: (typeof guide.sources)[number]) =>
+  String(source.file_url || source.official_page_url || ("url" in source ? source.url : "") || "#");
+const hasVariants = Boolean(guide.variant_details?.length);
+const toc = [
+  ...guide.sections.map((section, order) => ({ id: `section-${order}`, title: section.title })),
+  ...(hasVariants ? [{ id: "colleges", title: "学院方案" }] : []),
+  { id: "sources", title: "来源文件" },
+];
 ---
-<Layout title={guide.title} eyebrow="学习指南针">
-<div class="guides-content">
- <a class="back" href="/guides/">← 返回学习指南针</a>
- <div class="reader">
- <aside class="toc"><strong>本篇目录</strong>{guide.sections.map((s,i)=><a href={`#section-${i}`}>{s.title}</a>)}{guide.variants.length>0&&<a href="#colleges">学院方案</a>}<a href="#sources">来源文件</a></aside>
- <article class="panel guide-article"><p class="meta">{experience?'学生经验 · 生存手册':guide.category_label+' · 学校文件'} · 更新于 {guide.updated_at.slice(0,10)}</p><p class="intro">{guide.summary}</p>
- <p class="notice">{experience?'本文由同学分享个人经验，仅供学习交流，严禁倒卖。':'本指南由学生整理。'} 具体要求请以学校及学院最新发布的信息为准。</p>
- {guide.sections.map((s,i)=><section id={`section-${i}`}><h2>{s.title}</h2><div class="markdown-body" set:html={markdownToHtml(s.body.replaceAll("https://nkustudy.top/guide-media/", "/guide-media/"))}/></section>)}
- {guide.variant_details?.length>0&&<section id="colleges"><h2>学院方案</h2>{guide.variant_details.map(v=><details><summary>{v.title}</summary>{v.sections?.map(s=><div class="markdown-body" set:html={markdownToHtml(s.body.replaceAll("https://nkustudy.top/guide-media/", "/guide-media/"))}/>)}</details>)}</section>}
- <section id="sources"><h2>来源文件</h2>{guide.sources.map(s=><p><a class="source" href={s.file_url||s.official_page_url||s.url} target="_blank" rel="noopener">{s.title} ↗</a></p>)}</section>
- </article></div>
-</div>
+
+<Layout title={guide.title} eyebrow={experience ? "学习指南针 · 学生经验" : `学习指南针 · ${guide.category_label}`} description={`${guide.title}：${clipDescription(guide.summary, 80)}（${experience ? "学生经验" : guide.category_label + " · 学校文件"}，学习指南针）`}>
+  <section class="content guide-reader">
+    <div class="guide-reader-grid">
+      <nav class="panel guide-toc" aria-label="本篇目录">
+        <div class="panel-header">
+          <h2><Icon name="list" />本篇目录</h2>
+        </div>
+        <div class="panel-body">
+          {toc.map((entry, order) => (
+            <a class="guide-toc-link" href={`#${entry.id}`} aria-current={order === 0 ? "true" : undefined}>{entry.title}</a>
+          ))}
+        </div>
+      </nav>
+
+      <article class="panel guide-article">
+        <div class="panel-header">
+          <div class="course-meta guide-meta">
+            <span class="pill"><Icon name={experience ? "book-open" : "file-text"} />{experience ? "学生经验" : "学校文件"}</span>
+            {!experience && <span class="pill"><Icon name="tag" />{guide.category_label}</span>}
+            <span class="pill"><Icon name="calendar" />更新 {updated}</span>
+            {readTime && <span class="pill"><Icon name="clock" />{readTime}</span>}
+            {guide.applicable_scope && <span class="pill"><Icon name="users" />{guide.applicable_scope}</span>}
+            {timeStatus && <span class="pill"><Icon name={guide.time_status === "ended" ? "alert" : "info"} />{timeStatus}</span>}
+            <span class="header-actions guide-meta-actions">
+              <a class="button secondary meta-return" href={`/report/?${new URLSearchParams({ category: "infringement", reportUrl: Astro.url.pathname, resourceRef: guide.title.slice(0, 200) }).toString()}`} title="认为这份内容侵犯了你的版权？提交版权投诉">版权异议</a>
+              <a class="button secondary meta-return" href="/guides/"><Icon name="arrow-left" />返回</a>
+            </span>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="guide-summary markdown-body" set:html={markdownToHtml(guide.summary)} />
+          <div class="guide-notice" role="note">
+            <Icon name="info" />
+            <p>{experience ? "本文由同学分享个人经验，仅供学习交流，严禁倒卖。" : "本指南由学生整理。"} 具体要求请以学校及学院最新发布的信息为准。</p>
+          </div>
+
+          {guide.sections.map((section, order) => (
+            <section class="guide-section" id={`section-${order}`}>
+              <h2>{section.title}</h2>
+              <div class="markdown-body" set:html={markdownToHtml(mediaUrl(section.body))} />
+            </section>
+          ))}
+
+          {hasVariants && (
+            <section class="guide-section" id="colleges">
+              <h2>学院方案</h2>
+              {guide.variant_details!.map((variant) => (
+                <details class="guide-variant">
+                  <summary><Icon name="chevron-down" class="guide-variant-chevron" />{variant.title}</summary>
+                  <div class="guide-variant-body">
+                    {variant.sections?.map((section) => <div class="markdown-body" set:html={markdownToHtml(mediaUrl(section.body))} />)}
+                  </div>
+                </details>
+              ))}
+            </section>
+          )}
+
+          <section class="guide-section" id="sources">
+            <h2>来源文件</h2>
+            <div class="guide-sources">
+              {guide.sources.map((source) => (
+                <a class="button secondary guide-source" href={sourceUrl(source)} target="_blank" rel="noopener">
+                  <Icon name="file-text" />
+                  <span>{source.title}</span>
+                  <Icon name="external-link" />
+                </a>
+              ))}
+            </div>
+          </section>
+        </div>
+      </article>
+    </div>
+
+    <nav class="guide-pager" aria-label="上一篇和下一篇">
+      {previous ? (
+        <a class="guide-pager-link" href={`/guides/${previous.id}/`}>
+          <Icon name="chevron-left" />
+          <span><small>上一篇</small><strong>{previous.title}</strong></span>
+        </a>
+      ) : <span class="guide-pager-spacer" aria-hidden="true"></span>}
+      {next ? (
+        <a class="guide-pager-link guide-pager-next" href={`/guides/${next.id}/`}>
+          <span><small>下一篇</small><strong>{next.title}</strong></span>
+          <Icon name="chevron-right" />
+        </a>
+      ) : <span class="guide-pager-spacer" aria-hidden="true"></span>}
+    </nav>
+  </section>
+
+  <style>
+    .guide-reader-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 18px;
+      align-items: start;
+    }
+
+    /* 内容区足够宽时目录固定在左侧；窄屏下目录排到正文上方，正文占满整行。 */
+    @media (min-width: 1280px) {
+      .guide-reader-grid {
+        grid-template-columns: 208px minmax(0, 1fr);
+      }
+
+      .guide-toc {
+        position: sticky;
+        top: 18px;
+      }
+    }
+
+    .guide-toc h2 {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .guide-toc .panel-body {
+      display: grid;
+      gap: 3px;
+      padding: 14px 16px;
+    }
+
+    .guide-toc-link {
+      display: block;
+      padding: 7px 10px;
+      border-left: 2px solid transparent;
+      border-radius: 6px;
+      color: var(--muted);
+      font-size: 0.875rem;
+      line-height: 1.5;
+    }
+
+    .guide-toc-link:hover {
+      color: var(--text);
+      background: var(--surface-soft);
+    }
+
+    .guide-toc-link[aria-current="true"] {
+      color: var(--primary);
+      border-left-color: var(--primary);
+      background: var(--primary-soft-bg);
+      font-weight: 650;
+    }
+
+    /* 「版权异议」「返回」两个按钮始终挨在一起靠右，窄屏时整组换行而不是被拆开。 */
+    .guide-meta-actions {
+      flex: 0 0 auto;
+      margin-left: auto;
+    }
+
+    .guide-meta .button {
+      gap: 6px;
+    }
+
+    .guide-summary {
+      margin: 0 0 16px;
+      color: var(--text-secondary);
+      line-height: 1.75;
+    }
+
+    .guide-notice {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      margin: 0 0 8px;
+      padding: 14px 16px;
+      border: 1px solid var(--line);
+      border-left: 3px solid var(--primary);
+      border-radius: var(--radius);
+      background: var(--surface-soft);
+      color: var(--text-secondary);
+      font-size: 0.875rem;
+      line-height: 1.7;
+    }
+
+    .guide-notice p {
+      margin: 0;
+    }
+
+    .guide-notice :global(.icon) {
+      margin-top: 3px;
+      color: var(--primary);
+    }
+
+    .guide-section {
+      scroll-margin-top: 24px;
+    }
+
+    .guide-section > h2 {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    details.guide-variant {
+      margin-top: 12px;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--surface);
+      box-shadow: 0 0 0 1px rgba(148, 163, 184, 0.05);
+    }
+
+    details.guide-variant summary {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 14px 16px;
+      cursor: pointer;
+      font-weight: 750;
+      list-style: none;
+    }
+
+    details.guide-variant summary::-webkit-details-marker {
+      display: none;
+    }
+
+    details.guide-variant :global(.guide-variant-chevron) {
+      color: var(--muted);
+      transition: transform 0.15s;
+    }
+
+    details.guide-variant[open] :global(.guide-variant-chevron) {
+      transform: rotate(180deg);
+    }
+
+    .guide-variant-body {
+      display: grid;
+      gap: 12px;
+      margin: 0 16px 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--line-soft);
+    }
+
+    .guide-sources {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .guide-source {
+      justify-content: flex-start;
+      max-width: 100%;
+      gap: 8px;
+      text-align: left;
+    }
+
+    .guide-source span {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .guide-pager {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+      margin-top: 18px;
+    }
+
+    .guide-pager-link {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+      padding: 14px 16px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--surface);
+      box-shadow: 0 0 0 1px rgba(148, 163, 184, 0.06);
+    }
+
+    .guide-pager-link:hover {
+      border-color: var(--primary-soft-border);
+    }
+
+    .guide-pager-link :global(.icon) {
+      color: var(--primary);
+    }
+
+    .guide-pager-link small {
+      display: block;
+      color: var(--muted);
+      font-size: 0.75rem;
+    }
+
+    .guide-pager-link strong {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 0.9375rem;
+      line-height: 1.5;
+    }
+
+    .guide-pager-link > span {
+      min-width: 0;
+    }
+
+    .guide-pager-next {
+      justify-content: flex-end;
+      text-align: right;
+    }
+
+    @media (max-width: 700px) {
+      .guide-pager {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .guide-pager-spacer {
+        display: none;
+      }
+    }
+  </style>
+
+  <script>
+    // 滚动时在目录里标出正在读的小节：取最后一个「标题已经到达阅读线」的小节，阅读线在视口上部约四分之一处。
+    // 每次都按所有小节的当前位置算，结果只取决于滚动位置。
+    // 例外：点了目录里的某一项后，一小段时间内保持那一项高亮——页面末尾的小节可能因为滚到底而落不到阅读线上。
+    const tocLinks = Array.from(document.querySelectorAll<HTMLAnchorElement>(".guide-toc-link"));
+    const targets = tocLinks
+      .map((link) => document.querySelector<HTMLElement>(`#${CSS.escape(link.hash.slice(1))}`))
+      .filter((target): target is HTMLElement => Boolean(target));
+    if (targets.length) {
+      let pinned: { target: HTMLElement; until: number } | null = null;
+      const mark = (current: HTMLElement) => {
+        for (const link of tocLinks) {
+          if (link.hash === `#${current.id}`) link.setAttribute("aria-current", "true");
+          else link.removeAttribute("aria-current");
+        }
+      };
+      const update = () => {
+        if (pinned) {
+          if (performance.now() < pinned.until) {
+            mark(pinned.target);
+            return;
+          }
+          pinned = null;
+        }
+        const line = Math.min(240, Math.max(96, window.innerHeight * 0.26));
+        let current = targets[0];
+        for (const target of targets) {
+          if (target.getBoundingClientRect().top > line) break;
+          current = target;
+        }
+        mark(current);
+      };
+      for (const link of tocLinks) {
+        link.addEventListener("click", () => {
+          const target = targets.find((item) => `#${item.id}` === link.hash);
+          if (!target) return;
+          pinned = { target, until: performance.now() + 700 };
+          mark(target);
+        });
+      }
+      let frame = 0;
+      const schedule = () => {
+        if (frame) return;
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          update();
+        });
+      };
+      window.addEventListener("scroll", schedule, { passive: true });
+      window.addEventListener("resize", schedule);
+      update();
+    }
+  </script>
 </Layout>
-<style>.guides-content{padding:24px}@media(max-width:700px){.guides-content{padding:16px}}.back{display:inline-block;color:var(--primary);margin-bottom:20px}.reader{display:grid;grid-template-columns:200px minmax(0,1fr);gap:24px;align-items:start}.toc{position:sticky;top:20px;display:grid;gap:14px;padding:20px;background:var(--surface);border:1px solid var(--line-soft);border-radius:var(--radius);max-height:80vh;overflow:auto;font-size:14px;line-height:1.6}.toc a{color:var(--muted)}.toc a:hover,.source{color:var(--primary);text-decoration:underline}.guide-article{padding:32px;min-width:0}.meta{font-size:13px;color:var(--muted)}.intro{line-height:1.8}.notice{padding:16px;background:var(--surface-soft);border-left:3px solid var(--primary);font-size:14px;line-height:1.8}.guide-article section{scroll-margin-top:25px}.guide-article h2{font-size:22px;margin-top:32px}.guide-article :global(.markdown-body){line-height:1.9;overflow-wrap:anywhere}.guide-article :global(img){max-width:100%}.guide-article :global(pre){overflow:auto}.guide-article :global(table){display:block;overflow:auto}details{padding:14px 0;border-bottom:1px solid var(--line-soft)}summary{cursor:pointer;font-weight:600}@media(max-width:800px){.reader{grid-template-columns:1fr}.toc{position:static;max-height:220px}.guide-article{padding:20px}}</style>

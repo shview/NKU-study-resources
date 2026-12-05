@@ -2,11 +2,16 @@ import { assertNoReplacementCharacters, decodeUtf8Strict } from "./text-integrit
 
 export const MAX_BODY_BYTES = 2_000_000;
 
+// Public callers may narrow transport limits but must retain text integrity checks.
+export function readPublicJsonBody(req, options = {}) {
+  return readJsonBody(req, { ...options, rejectReplacementCharacters: true });
+}
+
 function requestError(message, statusCode) {
   return Object.assign(new Error(message), { statusCode });
 }
 
-export function readJsonBody(req, { maxBytes = MAX_BODY_BYTES, rejectReplacementCharacters = false } = {}) {
+export function readJsonBody(req, { maxBytes = MAX_BODY_BYTES, rejectReplacementCharacters = false, destroyOnLimit = true } = {}) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let byteLength = 0;
@@ -29,7 +34,8 @@ export function readJsonBody(req, { maxBytes = MAX_BODY_BYTES, rejectReplacement
       const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       byteLength += bytes.length;
       if (byteLength > maxBytes) {
-        fail(requestError("Request body is too large.", 413), { destroy: true });
+        fail(requestError("Request body is too large.", 413), { destroy: destroyOnLimit });
+        if (!destroyOnLimit) req.resume();
         return;
       }
       chunks.push(bytes);

@@ -1,0 +1,162 @@
+---
+// 目录页通用的条目卡片（课程页的课程卡片、学习指南针的指南卡片共用），外观见下面的作用域样式：
+// 标题、左侧标签、右侧事实（更新时间等）、两行摘要、右端箭头图标。
+import Icon from "./Icon.astro";
+import type { IconName } from "../lib/icons";
+
+interface CardFact {
+  text: string;
+  /** 给出时渲染成 <time>，例如更新日期。 */
+  datetime?: string;
+}
+
+interface Props {
+  href: string;
+  title: string;
+  summary: string;
+  /** 标题下方的标签（最多放两三个）。 */
+  tags?: string[];
+  /** 摘要上方靠右的事实信息。 */
+  facts?: CardFact[];
+  /** 标题左侧的线性图标，用来区分内容类型。 */
+  icon?: IconName;
+  /** 在新标签页打开：卡片带 target/rel，右端换成外链图标。 */
+  external?: boolean;
+  class?: string;
+}
+
+const { href, title, summary, tags = [], facts = [], icon, external = false, class: className, ...rest } = Astro.props;
+---
+
+<a
+  class:list={["course-card", "catalog-card", { "catalog-card-with-icon": Boolean(icon) }, className]}
+  href={href}
+  {...(external ? { target: "_blank", rel: "noopener" } : {})}
+  {...rest}
+>
+  {icon && (
+    <span class="catalog-card-icon" aria-hidden="true">
+      <Icon name={icon} />
+    </span>
+  )}
+  <h3>{title}</h3>
+  <div class="catalog-card-meta">
+    {tags.length > 0 && (
+      <div class="catalog-card-tags">
+        {tags.map((tag) => <span>{tag}</span>)}
+      </div>
+    )}
+    {facts.length > 0 && (
+      <div class="catalog-card-facts">
+        {facts.map((fact) => fact.datetime ? <time datetime={fact.datetime}>{fact.text}</time> : <span>{fact.text}</span>)}
+      </div>
+    )}
+  </div>
+  <p>{summary}</p>
+  <Icon name={external ? "external-link" : "chevron-right"} class="catalog-card-arrow" />
+</a>
+
+<style>
+  .catalog-card.course-card {
+    position: relative;
+    display: grid;
+    gap: 8px;
+    padding: 15px 42px 15px 18px;
+    border-radius: 12px;
+    box-shadow: none;
+  }
+
+  .catalog-card h3 {
+    margin: 0;
+    font-size: clamp(1.05rem, 1rem + 0.45vw, 1.3rem);
+    line-height: 1.35;
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+  }
+
+  .catalog-card-meta,
+  .catalog-card-tags,
+  .catalog-card-facts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 7px 10px;
+  }
+
+  .catalog-card-meta {
+    justify-content: space-between;
+  }
+
+  .catalog-card-tags span {
+    padding: 3px 7px;
+    border-radius: 6px;
+    color: var(--primary-dark);
+    background: color-mix(in srgb, var(--primary-dark) 12%, var(--surface));
+    font-size: 0.75rem;
+    font-weight: 650;
+  }
+
+  .catalog-card-facts {
+    color: var(--muted);
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .catalog-card p {
+    display: -webkit-box;
+    margin: 0;
+    color: var(--muted);
+    font-size: 0.875rem;
+    line-height: 1.6;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  /* 右端的箭头 / 外链图标：绝对定位在卡片垂直居中处。 */
+  .catalog-card > .catalog-card-arrow {
+    position: absolute;
+    inset-inline-end: 14px;
+    top: 50%;
+    width: 18px;
+    height: 18px;
+    transform: translateY(-50%);
+    stroke: var(--primary-dark);
+    stroke-width: 1.65;
+  }
+
+  /* 带类型图标时，左侧多一列：标题、标签、摘要都在图标右侧对齐。 */
+  .catalog-card.catalog-card-with-icon {
+    grid-template-columns: 42px minmax(0, 1fr);
+    column-gap: 14px;
+  }
+
+  .catalog-card.catalog-card-with-icon > h3,
+  .catalog-card.catalog-card-with-icon > .catalog-card-meta,
+  .catalog-card.catalog-card-with-icon > p {
+    grid-column: 2;
+  }
+
+  .catalog-card-icon {
+    display: grid;
+    place-items: center;
+    grid-row: 1 / span 3;
+    align-self: start;
+    width: 42px;
+    height: 42px;
+    border-radius: 12px;
+    color: var(--primary);
+    background: var(--primary-soft-bg);
+  }
+
+  .catalog-card-icon :global(.icon) {
+    width: 22px;
+    height: 22px;
+  }
+
+  .catalog-card:focus-visible {
+    outline: 2px solid var(--primary-dark);
+    outline-offset: 2px;
+  }
+</style>

@@ -14,6 +14,7 @@
     "check:content": "node scripts/validate-manifest.mjs",
     "check:fixtures": "node scripts/validate-manifest.mjs --fixtures",
     "check:api-docs": "node scripts/check-api-docs.mjs",
+    "check:deployment": "node scripts/check-deployment-readiness.mjs",
     "audit:encoding": "node scripts/audit-text-integrity.mjs",
     "check": "astro check",
     "migrate:course-uids": "node scripts/backfill-course-uids.mjs",
@@ -21,6 +22,7 @@
     "smoke:public-api": "node scripts/smoke-public-api.mjs",
     "baseline:search": "node scripts/search-index-baseline.mjs",
     "test": "node --test",
+    "test:community-support": "node --test test/community-support-service.test.mjs test/community-support-review-store.test.mjs test/community-support-runtime.test.mjs test/community-support-deletion.test.mjs test/community-support-http.integration.test.mjs test/public-api-router.test.mjs test/moderation-model.test.mjs test/read-json-body.test.mjs test/learning-compass.test.mjs test/review-reaction.test.mjs test/theme-service.test.mjs test/community-support-baseline.test.mjs test/community-support-baseline-cli.test.mjs test/community-support-baseline-backup.test.mjs",
     "preview": "astro preview --host 127.0.0.1"
   },
   "dependencies": {
@@ -31,7 +33,7 @@
     "better-sqlite3": "^12.11.1",
     "busboy": "^1.6.0",
     "jszip": "^3.10.1",
-    "markdown-it": "^14.3.0",
+    "markdown-it": "^14.3.2",
     "sharp": "0.35.5",
     "typescript": "^5.9.3",
     "vditor": "^3.11.2"

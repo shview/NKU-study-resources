@@ -66,14 +66,20 @@ test("public router exposes exactly the documented route set and no management r
   }
 });
 
-test("GET cache emits a stable ETag, honors If-None-Match, and health stays no-store", async () => {
+test("non-UGC GET retains ETag while moderated views and health cannot reuse responses", async () => {
   const handler = createPublicApiHandler({ service: serviceFixture(), readBody: async () => ({}), clientIp: () => "actor" });
-  const first = await invoke(handler, "GET", "/api/v1/courses");
+  const first = await invoke(handler, "GET", "/api/v1/guides");
   assert.equal(first.headers["cache-control"].startsWith("public"), true);
   assert.equal(typeof first.headers.etag, "string");
-  const second = await invoke(handler, "GET", "/api/v1/courses", { "if-none-match": first.headers.etag });
+  const second = await invoke(handler, "GET", "/api/v1/guides", { "if-none-match": first.headers.etag });
   assert.equal(second.status, 304);
   assert.equal(second.body, "");
+  for (const route of ["/api/v1/home", "/api/v1/courses", "/api/v1/courses/id", "/api/v1/search-index", "/api/v1/search-data", "/api/v1/review-groups", "/api/v1/review-groups/key"]) {
+    const current = await invoke(handler, "GET", route, { "if-none-match": '"old-cache"' });
+    assert.equal(current.status, 200, route);
+    assert.equal(current.headers["cache-control"], "no-store", route);
+    assert.equal(current.headers.etag, undefined, route);
+  }
   assert.equal((await invoke(handler, "GET", "/api/v1/health")).headers["cache-control"], "no-store");
 });
 
@@ -183,5 +189,58 @@ test("search-data returns compact searchable payload", async () => {
   const data = JSON.parse(response.body).data;
   assert.deepEqual(Object.keys(data), ["courses", "catalog", "groups"]);
   assert.deepEqual(data.courses, [{ id: "uid-1", name: "高等数学A（上）" }]);
-  assert.match(String(response.headers.etag || ""), /^".+"$/);
+  assert.equal(response.headers["cache-control"], "no-store");
+});
+
+test("campus network routes delegate to the injected runtime, rate limit by client IP and are never cached", async () => {
+  const calls = [];
+  let allowed = true;
+  const campusNetwork = {
+    access: async (ip) => { calls.push(["access", ip]); return { campus: ip === "202.113.20.7", mode: "off", ip }; },
+    downloadUrl: async ({ ip, target }) => { calls.push(["downloadUrl", ip, target]); return { url: target.publicUrl, unrestricted: true }; },
+  };
+  const service = {
+    ...serviceFixture(),
+    assertDownloadUrlAttempt: (ip) => { calls.push(["limit", ip]); return allowed; },
+    downloadTarget: (course, resourcePath) => ({ publicUrl: `https://resources.nkustudy.top/${resourcePath}`, key: resourcePath, course }),
+  };
+  const handler = createPublicApiHandler({ service, readBody: async () => ({}), clientIp: () => "202.113.20.7", campusNetwork });
+
+  const access = await invoke(handler, "GET", "/api/v1/network/access");
+  assert.equal(access.status, 200);
+  assert.equal(access.headers["cache-control"], "no-store", "判定取决于请求方 IP，不能被缓存");
+  assert.equal(access.headers.etag, undefined);
+  assert.deepEqual(JSON.parse(access.body), { code: 0, data: { campus: true, mode: "off", ip: "202.113.20.7" } });
+
+  const download = await invoke(handler, "GET", "/api/v1/resources/download-url?course=course-uid&path=resources%2Fcourse%2Ffile.pdf");
+  assert.equal(download.status, 200);
+  assert.equal(download.headers["cache-control"], "no-store", "下载地址可能带短时效签名，不能被缓存");
+  assert.deepEqual(JSON.parse(download.body), { code: 0, data: { url: "https://resources.nkustudy.top/resources/course/file.pdf", unrestricted: true } });
+  assert.deepEqual(calls, [
+    ["access", "202.113.20.7"],
+    ["limit", "202.113.20.7"],
+    ["downloadUrl", "202.113.20.7", { publicUrl: "https://resources.nkustudy.top/resources/course/file.pdf", key: "resources/course/file.pdf", course: "course-uid" }],
+  ], "先按客户端 IP 限流，再用服务层校验过的目标换取地址");
+
+  allowed = false;
+  calls.length = 0;
+  const limited = await invoke(handler, "GET", "/api/v1/resources/download-url?course=course-uid&path=resources%2Fcourse%2Ffile.pdf");
+  assert.equal(limited.status, 429);
+  assert.equal(JSON.parse(limited.body).code, "DOWNLOAD_URL_RATE_LIMITED");
+  assert.deepEqual(calls, [["limit", "202.113.20.7"]], "限流未通过时不读取文件信息");
+
+  allowed = true;
+  const missing = await invoke(handler, "GET", "/api/v1/resources/download-url?course=course-uid");
+  assert.equal(missing.status, 400);
+  assert.equal(JSON.parse(missing.body).code, "INVALID_DOWNLOAD_REQUEST");
+  const propagated = await invoke(handler, "GET", "/api/v1/network/access");
+  assert.equal(propagated.status, 200);
+
+  // 未注入运行时依赖：两个接口明确 503，不会放行成直链。
+  const unwired = createPublicApiHandler({ service: serviceFixture(), readBody: async () => ({}), clientIp: () => "actor" });
+  for (const route of ["/api/v1/network/access", "/api/v1/resources/download-url?course=course-uid&path=x"]) {
+    const response = await invoke(unwired, "GET", route);
+    assert.equal(response.status, 503, route);
+    assert.equal(JSON.parse(response.body).code, "CAMPUS_NETWORK_UNAVAILABLE", route);
+  }
 });

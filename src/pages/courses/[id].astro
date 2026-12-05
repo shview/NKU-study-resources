@@ -1,7 +1,9 @@
-﻿---
+---
 import Layout from "../../layouts/Layout.astro";
+import type { ResourceFile, ResourceSection } from "../../lib/resources";
 import { courses, countFiles, fileUrl, formatBytes, manifest, totalSize, visibleFiles } from "../../lib/resources";
 import { markdownToHtml } from "../../lib/markdown";
+import { clipDescription } from "../../lib/seo";
 
 export function getStaticPaths() {
   return courses.map((course) => ({
@@ -12,7 +14,7 @@ export function getStaticPaths() {
 
 const { course } = Astro.props;
 
-function fileParts(section, file) {
+function fileParts(section: ResourceSection, file: ResourceFile) {
   const parts = String(file.path || file.title || "").split("/").filter(Boolean);
   if (parts[0] === section.title) parts.shift();
   return parts;
@@ -21,13 +23,14 @@ function fileParts(section, file) {
 const sortedSections = course.sections.map((section) => {
   const files = visibleFiles(section.files);
   const directFiles = [];
-  const groups = new Map();
+  const groups = new Map<string, ResourceFile[]>();
   for (const file of files) {
     const parts = fileParts(section, file);
     if (parts.length > 1) {
       const groupTitle = parts[0];
-      if (!groups.has(groupTitle)) groups.set(groupTitle, []);
-      groups.get(groupTitle).push(file);
+      const members = groups.get(groupTitle) ?? [];
+      members.push(file);
+      groups.set(groupTitle, members);
     } else {
       directFiles.push(file);
     }
@@ -41,7 +44,7 @@ const sortedSections = course.sections.map((section) => {
 });
 
 
-const directDownloadUrl = (file) => {
+const directDownloadUrl = (file: ResourceFile) => {
   const url = fileUrl(course, file);
   const separator = url.includes("?") ? "&" : "?";
   const disposition = `attachment; filename*=UTF-8''${encodeURIComponent(file.title || "download")}`;
@@ -49,13 +52,16 @@ const directDownloadUrl = (file) => {
 };
 
 const contributors = course.contributors ?? [];
+const grades = course.grades ?? [];
 const blockedTag = "无固定年级";
 const hiddenMetaTags = new Set([...(course.hiddenMetaTags ?? []), ...(manifest.hiddenMetaTags ?? [])]);
-const showMetaTag = (tag) => tag && tag !== blockedTag && !hiddenMetaTags.has(tag);
+const showMetaTag = (tag: string | undefined) => tag && tag !== blockedTag && !hiddenMetaTags.has(tag);
 const visibleTags = (course.tags ?? []).filter(showMetaTag);
+const summaryText = clipDescription(course.summary, 70);
+const description = `${course.title}（${course.term} · ${course.group}）课程资料：${countFiles(course)} 个文件、${formatBytes(totalSize(course))}，含大纲、PPT、真题与复习笔记。${summaryText && summaryText !== "待补充课程简介。" ? summaryText : ""}`;
 ---
 
-<Layout title={course.title} eyebrow={`${course.term} / ${course.group}`}>
+<Layout title={course.title} eyebrow={`${course.term} / ${course.group}`} description={description}>
   <section class="content">
     <article class="panel">
       <div class="panel-header">
@@ -72,15 +78,16 @@ const visibleTags = (course.tags ?? []).filter(showMetaTag);
               </div>
             </details>
           )}
+          <a class="button secondary meta-return" href={`/report/?${new URLSearchParams({ category: "infringement", reportUrl: Astro.url.pathname, resourceRef: course.title.slice(0, 200) }).toString()}`} title="认为这份资料侵犯了你的版权？提交版权投诉">版权异议</a>
           <a class="button secondary meta-return" href="/courses/">返回</a>
         </div>
       </div>
       <div class="panel-body">
         <div class="course-summary markdown-body" set:html={markdownToHtml(course.summary)} />
-        {course.grades?.length > 0 && (
+        {grades.length > 0 && (
           <>
             <h3 style="margin-top: 20px;">适用提示</h3>
-            <div class="course-tips markdown-body" set:html={markdownToHtml(course.grades.join("\n"))} />
+            <div class="course-tips markdown-body" set:html={markdownToHtml(grades.join("\n"))} />
           </>
         )}
         {visibleTags.length > 0 && (
@@ -94,11 +101,18 @@ const visibleTags = (course.tags ?? []).filter(showMetaTag);
       </div>
     </article>
 
-    <section class="panel" id="resources" style="margin-top: 22px;">
+    <section class="panel" id="resources" data-course-uid={course.uid} style="margin-top: 22px;">
       <div class="panel-header">
         <h2>资源树</h2>
       </div>
       <div class="panel-body">
+        <div class="download-gate-notice" id="download-gate-notice" role="status" aria-live="polite" hidden>
+          <div>
+            <strong>当前网络无法下载文件</strong>
+            <p id="download-gate-message"></p>
+          </div>
+          <a class="button secondary" href="/network/">查看网络检测</a>
+        </div>
         <input class="searchbar" id="resource-search" type="search" placeholder="搜索文件名、说明、板块" autocomplete="off" />
         <div class="resource-bulk-toolbar">
           <label class="resource-check-all">
@@ -123,13 +137,13 @@ const visibleTags = (course.tags ?? []).filter(showMetaTag);
                       <div class="file-list">
                         {group.files.map((file) => (
                           <div class="file-row" data-search={`${section.title} ${group.title} ${file.title} ${file.description ?? ""}`}>
-                            <input class="resource-file-check" type="checkbox" aria-label={`閫夋嫨 ${file.title}`} data-url={directDownloadUrl(file)} data-fetch-url={fileUrl(course, file)} data-name={file.title} data-folder={`${section.title}/${group.title}`} />
+                            <input class="resource-file-check" type="checkbox" aria-label={`选择 ${file.title}`} data-url={directDownloadUrl(file)} data-fetch-url={fileUrl(course, file)} data-name={file.title} data-folder={`${section.title}/${group.title}`} />
                             <div>
                               <strong>{file.title}</strong>
                               {file.description && <div class="file-description markdown-body" set:html={markdownToHtml(file.description)} />}
                             </div>
                             <span class="pill">{formatBytes(file.size)}</span>
-                            <a class="button file-download" href={directDownloadUrl(file)} download={file.title}>下载</a>
+                            <a class="button file-download" href={directDownloadUrl(file)} data-fetch-url={fileUrl(course, file)} download={file.title}>下载</a>
                           </div>
                         ))}
                       </div>
@@ -139,13 +153,13 @@ const visibleTags = (course.tags ?? []).filter(showMetaTag);
                     <div class="file-list">
                       {section.directFiles.map((file) => (
                         <div class="file-row" data-search={`${section.title} ${file.title} ${file.description ?? ""}`}>
-                          <input class="resource-file-check" type="checkbox" aria-label={`閫夋嫨 ${file.title}`} data-url={directDownloadUrl(file)} data-fetch-url={fileUrl(course, file)} data-name={file.title} data-folder={section.title} />
+                          <input class="resource-file-check" type="checkbox" aria-label={`选择 ${file.title}`} data-url={directDownloadUrl(file)} data-fetch-url={fileUrl(course, file)} data-name={file.title} data-folder={section.title} />
                           <div>
                             <strong>{file.title}</strong>
                             {file.description && <div class="file-description markdown-body" set:html={markdownToHtml(file.description)} />}
                           </div>
                           <span class="pill">{formatBytes(file.size)}</span>
-                          <a class="button file-download" href={directDownloadUrl(file)} download={file.title}>下载</a>
+                          <a class="button file-download" href={directDownloadUrl(file)} data-fetch-url={fileUrl(course, file)} download={file.title}>下载</a>
                         </div>
                       ))}
                     </div>
@@ -163,34 +177,122 @@ const visibleTags = (course.tags ?? []).filter(showMetaTag);
     </section>
   </section>
 
+  <style>
+    .download-gate-notice { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; margin-bottom: 14px; padding: 14px 16px; border: 1px solid var(--line); border-left: 3px solid var(--warning); border-radius: var(--radius); background: var(--surface-soft); }
+    .download-gate-notice p { margin: 4px 0 0; color: var(--muted); }
+    .download-gate-notice .button { flex: none; }
+    .file-download.is-locked { opacity: 0.55; cursor: not-allowed; }
+  </style>
+
   <script>
+    import { requireElement, errorMessage } from "../../lib/browser-dom";
     import JSZip from "jszip";
 
     const courseTitle = document.querySelector(".topbar h1")?.textContent?.trim() || "课程资源";
-    const input = document.querySelector("#resource-search");
-    const sections = Array.from(document.querySelectorAll("#resource-list .resource-section"));
-    const empty = document.querySelector("#resource-empty");
-    const checks = Array.from(document.querySelectorAll(".resource-file-check"));
-    const selectVisible = document.querySelector("#select-visible-files");
-    const downloadSelected = document.querySelector("#download-selected-files");
-    const saveZipLink = document.querySelector("#save-zip-link");
-    const clearSelected = document.querySelector("#clear-selected-files");
-    const selectedCount = document.querySelector("#selected-file-count");
+    const input = requireElement("#resource-search", HTMLInputElement);
+    const sections = Array.from(document.querySelectorAll<HTMLDetailsElement>("#resource-list .resource-section"));
+    const empty = document.querySelector<HTMLElement>("#resource-empty");
+    const checks = Array.from(document.querySelectorAll<HTMLInputElement>(".resource-file-check"));
+    const selectVisible = requireElement("#select-visible-files", HTMLInputElement);
+    const downloadSelected = requireElement("#download-selected-files", HTMLButtonElement);
+    const saveZipLink = requireElement("#save-zip-link", HTMLAnchorElement);
+    const clearSelected = requireElement("#clear-selected-files", HTMLButtonElement);
+    const selectedCount = requireElement("#selected-file-count", HTMLElement);
     let currentZipUrl = "";
 
-    function safeZipName(value) {
+    // 校园网下载限制：任意网络都可以浏览，mode 为 enforced 时只有校园网 IP 能换取下载地址。
+    type DownloadAccess =
+      | { state: "unknown" }
+      | { state: "allowed"; mode: string }
+      | { state: "locked"; message: string };
+    const DEFAULT_GATE_MESSAGE = "文件下载仅限校园网环境，请连接校园网后再试。";
+    const courseUid = requireElement("#resources", HTMLElement).dataset.courseUid || "";
+    const gateNotice = document.querySelector<HTMLElement>("#download-gate-notice");
+    const gateMessage = document.querySelector<HTMLElement>("#download-gate-message");
+    let access: DownloadAccess = { state: "unknown" };
+
+    function showGateNotice() {
+      if (!gateNotice || gateNotice.hidden) return;
+      gateNotice.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+
+    function applyDownloadAccess() {
+      const locked = access.state === "locked";
+      if (gateNotice) gateNotice.hidden = !locked;
+      if (gateMessage && access.state === "locked") gateMessage.textContent = access.message;
+      for (const link of document.querySelectorAll<HTMLAnchorElement>(".file-download")) {
+        link.classList.toggle("is-locked", locked);
+        link.setAttribute("aria-disabled", String(locked));
+        link.title = access.state === "locked" ? access.message : "";
+      }
+      updateSelectionState();
+    }
+
+    async function fetchNetworkAccess() {
+      try {
+        const response = await fetch("/api/v1/network/access", { cache: "no-store", credentials: "same-origin" });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const payload = await response.json();
+        const data = payload?.data || {};
+        access = data.mode === "enforced" && data.campus !== true
+          ? { state: "locked", message: data.message || DEFAULT_GATE_MESSAGE }
+          : { state: "allowed", mode: String(data.mode || "off") };
+      } catch {
+        // 检测失败不在这里拦截：下载时由 download-url 再判定一次。
+        access = { state: "unknown" };
+      }
+      applyDownloadAccess();
+    }
+
+    /**
+     * 返回可直接打开的下载地址；空串表示沿用页面上带文件名的公开直链。
+     * 被校园网限制拦截（已展示提示）时返回 null。
+     */
+    async function resolveDownloadUrl(fetchUrl: string): Promise<string | null> {
+      if (access.state === "locked") {
+        await fetchNetworkAccess();
+        if (access.state === "locked") {
+          showGateNotice();
+          return null;
+        }
+      }
+      if (access.state === "allowed" && access.mode === "off") return "";
+      try {
+        const query = new URLSearchParams({ course: courseUid, path: fetchUrl });
+        const response = await fetch(`/api/v1/resources/download-url?${query}`, { cache: "no-store", credentials: "same-origin" });
+        const payload = await response.json().catch(() => null);
+        if (response.status === 403) {
+          access = { state: "locked", message: payload?.message || DEFAULT_GATE_MESSAGE };
+          applyDownloadAccess();
+          showGateNotice();
+          return null;
+        }
+        if (response.status === 404) throw Object.assign(new Error("资源列表已更新，请刷新页面后重试。"), { reported: true });
+        if (response.status === 429) throw Object.assign(new Error("下载请求过于频繁，请稍等几秒再试。"), { reported: true });
+        if (!response.ok || !payload?.data?.url) throw new Error(`HTTP ${response.status}`);
+        // unrestricted / unenforced：拿到的仍是公开直链，沿用页面上的地址。
+        if (payload.data.unrestricted || payload.data.unenforced) return "";
+        return String(payload.data.url);
+      } catch (error) {
+        // 接口暂不可用时退回公开直链：未开启限制或演示模式下照常可下载。
+        if ((error as { reported?: boolean }).reported) alert(errorMessage(error, "下载失败"));
+        return "";
+      }
+    }
+
+    function safeZipName(value: unknown) {
       return String(value || "file").replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, " ").trim();
     }
 
     function visibleChecks() {
-      return checks.filter((check) => !check.closest(".file-row")?.hidden && !check.closest(".resource-section")?.hidden && !check.closest(".resource-subsection")?.hidden);
+      return checks.filter((check) => !check.closest<HTMLElement>(".file-row")?.hidden && !check.closest<HTMLElement>(".resource-section")?.hidden && !check.closest<HTMLElement>(".resource-subsection")?.hidden);
     }
 
     function updateSelectionState() {
       const selected = checks.filter((check) => check.checked);
       const visible = visibleChecks();
       selectedCount.textContent = "已选 " + selected.length + " 个文件";
-      downloadSelected.disabled = selected.length === 0;
+      downloadSelected.disabled = selected.length === 0 || access.state === "locked";
       clearSelected.disabled = selected.length === 0;
       selectVisible.checked = visible.length > 0 && visible.every((check) => check.checked);
       selectVisible.indeterminate = visible.some((check) => check.checked) && !selectVisible.checked;
@@ -208,19 +310,19 @@ const visibleTags = (course.tags ?? []).filter(showMetaTag);
       const keyword = input.value.trim().toLowerCase();
       let visibleSections = 0;
       for (const section of sections) {
-        const rows = Array.from(section.querySelectorAll(".file-row"));
+        const rows = Array.from(section.querySelectorAll<HTMLElement>(".file-row"));
         let visibleRows = 0;
         for (const row of rows) {
-          const matched = row.dataset.search.toLowerCase().includes(keyword);
+          const matched = (row.dataset.search || "").toLowerCase().includes(keyword);
           row.hidden = keyword ? !matched : false;
           if (matched || !keyword) visibleRows += 1;
         }
-        const sectionMatched = section.dataset.search.toLowerCase().includes(keyword);
+        const sectionMatched = (section.dataset.search || "").toLowerCase().includes(keyword);
         const shouldShow = keyword ? sectionMatched || visibleRows > 0 : true;
-        for (const subsection of Array.from(section.querySelectorAll(".resource-subsection"))) {
-          const subsectionRows = Array.from(subsection.querySelectorAll(".file-row"));
+        for (const subsection of Array.from(section.querySelectorAll<HTMLDetailsElement>(".resource-subsection"))) {
+          const subsectionRows = Array.from(subsection.querySelectorAll<HTMLElement>(".file-row"));
           const visibleSubRows = subsectionRows.filter((row) => !row.hidden).length;
-          const subsectionMatched = subsection.dataset.search.toLowerCase().includes(keyword);
+          const subsectionMatched = (subsection.dataset.search || "").toLowerCase().includes(keyword);
           const showSubsection = keyword ? subsectionMatched || visibleSubRows > 0 : true;
           subsection.hidden = !showSubsection;
           subsection.open = keyword ? showSubsection : subsection.open;
@@ -236,16 +338,25 @@ const visibleTags = (course.tags ?? []).filter(showMetaTag);
     async function downloadSelectedAsZip() {
       const selected = checks.filter((check) => check.checked);
       if (!selected.length) return;
+      await fetchNetworkAccess();
+      if (access.state === "locked") {
+        showGateNotice();
+        return;
+      }
       clearPreparedZip();
       const originalText = downloadSelected.textContent;
       downloadSelected.disabled = true;
       downloadSelected.textContent = "正在打包 0%";
       try {
         const zip = new JSZip();
-        const usedNames = new Map();
+        const usedNames = new Map<string, number>();
         for (let index = 0; index < selected.length; index += 1) {
           const check = selected[index];
-          const response = await fetch(check.dataset.fetchUrl || check.dataset.url, {
+          const resourceUrl = check.dataset.fetchUrl || check.dataset.url;
+          if (!resourceUrl) throw new Error("资源下载地址缺失");
+          const resolved = await resolveDownloadUrl(check.dataset.fetchUrl || "");
+          if (resolved === null) throw new Error("当前网络无法下载，请连接校园网后重试。");
+          const response = await fetch(resolved || resourceUrl, {
             mode: "cors",
             credentials: "omit",
             cache: "no-store",
@@ -279,7 +390,7 @@ const visibleTags = (course.tags ?? []).filter(showMetaTag);
         link.remove();
         downloadSelected.textContent = originalText;
       } catch (error) {
-        alert(`${error.message || "批量下载失败"}\n\n如果一直失败，需要给 resources.nkustudy.top 配置允许跨域读取的 CORS。`);
+        alert(`${errorMessage(error, "批量下载失败")}\n\n如果一直失败，需要给 resources.nkustudy.top 配置允许跨域读取的 CORS。`);
         downloadSelected.textContent = originalText;
       } finally {
         updateSelectionState();
@@ -311,6 +422,24 @@ const visibleTags = (course.tags ?? []).filter(showMetaTag);
 
     downloadSelected?.addEventListener("click", downloadSelectedAsZip);
 
+    // 未开启限制时直接走原始直链；已开启（或暂未判定）时先向服务器换取地址。
+    document.addEventListener("click", (event) => {
+      const link = (event.target as HTMLElement | null)?.closest<HTMLAnchorElement>(".file-download");
+      if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      if (access.state === "allowed" && access.mode === "off") return;
+      event.preventDefault();
+      void (async () => {
+        const target = await resolveDownloadUrl(link.dataset.fetchUrl || "");
+        if (target === null) return;
+        window.location.assign(target || link.href);
+      })();
+    });
+    window.addEventListener("online", () => { void fetchNetworkAccess(); });
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && access.state !== "allowed") void fetchNetworkAccess();
+    });
+
     updateSelectionState();
+    void fetchNetworkAccess();
   </script>
 </Layout>

@@ -9,7 +9,7 @@ const source = fs.readFileSync(path.resolve("server/admin-server.mjs"), "utf8");
 
 /** 与实现同构的静态路由提取：新增 /admin-api 静态路由未声明权限即失败。 */
 function extractStaticAdminRoutes(source) {
-  const pattern = /req\.method === "(GET|POST|DELETE|PUT)" && (?:\[[^\]]+\]\.includes\(url\.pathname\)|url\.pathname === "(\/admin-api\/[^"]+)")/g;
+  const pattern = /req\.method === "(GET|POST|DELETE|PUT|PATCH)" && (?:\[[^\]]+\]\.includes\(url\.pathname\)|url\.pathname === "(\/admin-api\/[^"]+)")/g;
   const routes = new Set();
   for (const match of source.matchAll(pattern)) {
     if (match[2]) routes.add(`${match[1]} ${match[2]}`);
@@ -39,7 +39,8 @@ test("declared permissions are valid permission points", () => {
   }
 });
 
-test("law enforcement routes require the dedicated law.manage permission", () => {
-  assert.equal(ADMIN_ROUTE_PERMISSIONS["GET /admin-api/law-query"], "law.manage");
-  assert.equal(ADMIN_ROUTE_PERMISSIONS["GET /admin-api/law-export"], "law.manage");
+test("C-08 audit and law routes require an authenticated administrator without an additional role", () => {
+  for (const endpoint of ['audit', 'law-query', 'law-export', 'law-logs']) {
+    assert.equal(ADMIN_ROUTE_PERMISSIONS[`GET /admin-api/${endpoint}`], "__auth__");
+  }
 });

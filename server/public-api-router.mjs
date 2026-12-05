@@ -19,6 +19,16 @@ export const USER_EVENT_ACTIONS = Object.freeze({
       "POST /api/v1/reviews": "review.submit",
 });
 
+function dependsOnModeratedContent(pathname) {
+  return ["/api/v1/home", "/api/v1/search-index", "/api/v1/search-data", "/api/v1/courses", "/api/v1/review-groups"].includes(pathname)
+    || /^\/api\/v1\/(?:courses|review-groups)\/[^/]+$/.test(pathname);
+}
+
+// 结果取决于请求方 IP，或带有短时效签名：绝不能被浏览器或共享缓存复用。
+function dependsOnClientNetwork(pathname) {
+  return ["/api/v1/network/access", "/api/v1/resources/download-url"].includes(pathname);
+}
+
 function responseBody(data) {
   return JSON.stringify({ code: 0, data });
 }
@@ -59,7 +69,7 @@ export function decodePathPart(value) {
   }
 }
 
-export function createPublicApiHandler({ service, mpAuthService = null, mpFavoritesService = null, serviceAuthStore = null, consumeServiceQuota = null, notify = null, readBody, clientIp, securityLog = null, phoneVerifier = null, webLoginTickets = null, wxacode = null, webLoginPagePath = "pages/login-confirm/index", wxacodeEnvVersion = "release", avatarService = null, avatarStore = null, readAvatarUpload = null } = {}) {
+export function createPublicApiHandler({ service, mpAuthService = null, mpFavoritesService = null, serviceAuthStore = null, consumeServiceQuota = null, notify = null, readBody, clientIp, securityLog = null, phoneVerifier = null, webLoginTickets = null, wxacode = null, webLoginPagePath = "pages/login-confirm/index", wxacodeEnvVersion = "release", avatarService = null, avatarStore = null, deletionService = null, readAvatarUpload = null, communitySupport = null, readCommunitySupportBody = readBody, campusNetwork = null } = {}) {
   if (!service || !readBody || !clientIp) throw new Error("Public API router dependencies are required.");
   async function requireService(req) {
     if (!serviceAuthStore) throw new PublicApiError(503, "服务间接口暂未开放。", "SERVICE_AUTH_NOT_CONFIGURED");
@@ -101,8 +111,58 @@ export function createPublicApiHandler({ service, mpAuthService = null, mpFavori
       if (identityAction && !["auth.register", "auth.web_login", "auth.wechat_login", "weblogin.start", "weblogin.status"].includes(identityAction)) {
         identityUserId = authUser?.id || mpAuthService?.auditUserId?.(authorizationOf(req)) || mpAuthService?.introspectToken?.(authorizationOf(req))?.user_id || null;
       }
-      if (req.method === "GET" && url.pathname === "/api/v1/health") data = service.health();
-      else if (req.method === "GET" && url.pathname === "/api/v1/home") data = service.home();
+      if (req.method === "GET" && url.pathname === "/api/v1/health") data = { ...service.health(), accountDeletion: deletionService?.health() || { configured: false } };
+      else if (req.method === "GET" && url.pathname === "/api/v1/home") {
+        data = service.home();
+        if (communitySupport) {
+          // Statistics are optional: their failure must not hide the existing home.
+          try { data.community_support = communitySupport.snapshot(); }
+          catch { data.community_support = { version: 1, enabled: false }; }
+        }
+      }
+      else if (req.method === "POST" && url.pathname === "/api/v1/community-support/downloads") {
+        if (!communitySupport) throw new PublicApiError(503, "贡献统计暂不可用。", "SUPPORT_UNAVAILABLE");
+        if (url.search) throw new PublicApiError(400, "下载事件参数无效。", "INVALID_SUPPORT_EVENT");
+        let body;
+        try { body = await readCommunitySupportBody(req); }
+        catch { throw new PublicApiError(400, "下载事件正文无效或过大。", "INVALID_SUPPORT_EVENT"); }
+        const authorization = String(req.headers.authorization || "");
+        let userId = null;
+        if (body?.attribution === "account") {
+          if (!/^Bearer [A-Za-z0-9_-]+$/.test(authorization) || !mpAuthService) {
+            throw new PublicApiError(401, "请先登录。", "AUTH_REQUIRED");
+          }
+          userId = mpAuthService.requireUser(authorization).id;
+        } else if (body?.attribution === "community" && authorization) {
+          throw new PublicApiError(400, "公共下载事件不接受账号凭证。", "INVALID_SUPPORT_EVENT");
+        }
+        data = communitySupport.recordDownload(body, { userId, ip: clientIp(req) });
+      }
+      else if (req.method === "GET" && url.pathname === "/api/v1/me/community-support") {
+        const authorization = String(req.headers.authorization || "");
+        if (!/^Bearer [A-Za-z0-9_-]+$/.test(authorization) || !mpAuthService) {
+          throw new PublicApiError(401, "请先登录。", "AUTH_REQUIRED");
+        }
+        const user = mpAuthService.requireUser(authorization);
+        if (url.search) throw new PublicApiError(400, "个人统计不接受查询参数。", "INVALID_SUPPORT_EVENT");
+        if (!communitySupport) throw new PublicApiError(503, "贡献统计暂不可用。", "SUPPORT_UNAVAILABLE");
+        data = communitySupport.myStats(user.id);
+      }
+      else if (req.method === "GET" && url.pathname === "/api/v1/network/access") {
+        if (!campusNetwork) throw new PublicApiError(503, "校园网判定暂不可用。", "CAMPUS_NETWORK_UNAVAILABLE");
+        data = await campusNetwork.access(clientIp(req));
+      }
+      else if (req.method === "GET" && url.pathname === "/api/v1/resources/download-url") {
+        if (!campusNetwork) throw new PublicApiError(503, "下载地址服务暂不可用。", "CAMPUS_NETWORK_UNAVAILABLE");
+        // 先限流再读配置与 manifest：无论结果如何，每次请求都消耗调用方 IP 的额度。
+        const ip = clientIp(req);
+        if (!service.assertDownloadUrlAttempt(ip)) throw new PublicApiError(429, "下载链接请求过于频繁，请稍后再试。", "DOWNLOAD_URL_RATE_LIMITED");
+        const course = url.searchParams.get("course");
+        const requestedPath = url.searchParams.get("path");
+        if (!course || !requestedPath) throw new PublicApiError(400, "缺少课程或文件参数。", "INVALID_DOWNLOAD_REQUEST");
+        // 先由服务层确认课程与文件确实公开可见，再按校园网策略决定直链、403 或预签名地址。
+        data = await campusNetwork.downloadUrl({ ip, target: service.downloadTarget(course, requestedPath) });
+      }
       else if (req.method === "POST" && url.pathname === "/api/v1/auth/verify") {
         await requireService(req);
         const body = await readJsonBody(req);
@@ -120,6 +180,8 @@ export function createPublicApiHandler({ service, mpAuthService = null, mpFavori
       else if (req.method === "GET" && url.pathname === "/api/v1/search-data") data = service.searchData();
       else if (req.method === "GET" && url.pathname === "/api/v1/about") data = service.about();
       else if (req.method === "GET" && url.pathname === "/api/v1/donate") data = service.donate();
+      // 小程序公告：匿名 GET 走默认的 ETag 与 60 秒缓存，所以后台保存后约一分钟内生效。
+      else if (req.method === "GET" && url.pathname === "/api/v1/mp/announcements") data = service.mpAnnouncements();
       else if (req.method === "POST" && url.pathname === "/api/v1/donate/pay-native") {
         const body = await readJsonBody(req);
         const amount = Number(body?.amount);
@@ -128,7 +190,7 @@ export function createPublicApiHandler({ service, mpAuthService = null, mpFavori
           throw new PublicApiError(503, "支付功能暂未开通，正在接入中。", "DONATE_PAY_NOT_CONFIGURED");
         }
         // 网页会话可选：有 cookie 就记录归属，扫码付款本身不需要登录
-        const webUser = mpAuthService ? mpAuthService.verifyToken(authorizationOf(req)) : null;
+        const webUser = mpAuthService && authorizationOf(req) ? mpAuthService.requireUser(authorizationOf(req)) : null;
         data = await service.createDonateOrderNative({ userId: webUser?.id || 0, amount, nickname: body?.nickname, remark: body?.remark });
       }
       else if (req.method === "GET" && url.pathname === "/api/v1/donate/order-status") {
@@ -143,6 +205,7 @@ export function createPublicApiHandler({ service, mpAuthService = null, mpFavori
         if (typeof service.createDonateOrder !== "function" || !service.donatePayReady?.()) {
           throw new PublicApiError(503, "支付功能暂未开通，正在接入中。", "DONATE_PAY_NOT_CONFIGURED");
         }
+        mpAuthService.requireUser(authorizationOf(req));
         data = await service.createDonateOrder(user, amount, { nickname: body?.nickname, remark: body?.remark });
       }
       else if (req.method === "GET" && url.pathname === "/api/v1/guides") data = service.guides(url.searchParams);
@@ -194,8 +257,10 @@ export function createPublicApiHandler({ service, mpAuthService = null, mpFavori
           throw new PublicApiError(503, "头像上传暂未开放。", "AVATAR_UPLOAD_UNAVAILABLE");
         }
         const buffer = await readAvatarUpload(req);
+        mpAuthService.requireUser(authorizationOf(req));
         try {
           const result = await avatarService.upload({ userId: user.id, buffer });
+          mpAuthService.requireUser(authorizationOf(req));
           data = { avatar_url: result.avatar_url };
         } catch (error) {
           if (error?.code) {
@@ -212,6 +277,7 @@ export function createPublicApiHandler({ service, mpAuthService = null, mpFavori
         } catch {
           throw new PublicApiError(400, "请求正文必须是有效的 JSON。", "INVALID_JSON");
         }
+        mpAuthService.requireUser(authorizationOf(req));
         // 头像归属校验：变更头像时仅允许绑定本站 avatars 资源且登记为本人已过审
         const nextAvatar = body?.avatar_url;
         let boundAvatarId = null;
@@ -284,6 +350,7 @@ export function createPublicApiHandler({ service, mpAuthService = null, mpFavori
         const body = await readJsonBody(req);
         const ticketId = String(body?.ticket || "");
         if (!/^[A-Za-z0-9_-]{10,64}$/.test(ticketId)) throw new PublicApiError(400, "登录码无效。", "WEB_LOGIN_TICKET_INVALID");
+        mpAuthService.requireUser(authorizationOf(req));
         if (!webLoginTickets.confirm(ticketId, user.id)) throw new PublicApiError(404, "登录码不存在或已使用。", "WEB_LOGIN_TICKET_INVALID");
         data = { confirmed: true };
       } else if (req.method === "GET" && url.pathname === "/api/v1/auth/web-login/status") {
@@ -313,16 +380,16 @@ export function createPublicApiHandler({ service, mpAuthService = null, mpFavori
         if (user.blocked) {
           throw new PublicApiError(403, "该账号已被封禁，无法自行注销。请联系管理员处理。", "AUTH_USER_BLOCKED");
         }
-        mpAuthService.deleteAccount(user.id);
-        mpAuthService.revoke(authorizationOf(req));
+        if (!deletionService) throw new PublicApiError(503, "注销清理暂未开放，请联系管理员。", "ACCOUNT_DELETION_UNAVAILABLE");
+        data = await deletionService.request(user);
         setCookies.push(clearWebSessionCookie());
-        if (mpFavoritesService) mpFavoritesService.deleteAllForUser(user.id);
-        data = { deleted: true, note: "账号绑定关系已删除，已发布内容保留。" };
+        if (data.pending) { identityStatus = 202; identityCode = "ACCOUNT_CLEANUP_PENDING"; eventResult = "pending"; }
       } else if (req.method === "POST" && url.pathname === "/api/v1/me/web-password") {
         if (!mpAuthService) throw new PublicApiError(503, "暂未开放。", "MP_AUTH_NOT_CONFIGURED");
         const user = mpAuthService.requireUser(authorizationOf(req));
         let body;
         try { body = await readBody(req); } catch { throw new PublicApiError(400, "请求正文必须是有效的 JSON。", "INVALID_JSON"); }
+        mpAuthService.requireUser(authorizationOf(req));
         mpAuthService.setWebPassword(user.id, body.password);
         data = { ok: true };
       } else if (req.method === "POST" && url.pathname === "/api/v1/me/web-password/change") {
@@ -330,6 +397,7 @@ export function createPublicApiHandler({ service, mpAuthService = null, mpFavori
         const user = mpAuthService.requireUser(authorizationOf(req));
         let body;
         try { body = await readBody(req); } catch { throw new PublicApiError(400, "请求正文必须是有效的 JSON。", "INVALID_JSON"); }
+        mpAuthService.requireUser(authorizationOf(req));
         mpAuthService.changeWebPassword(user.id, { currentPassword: body.current_password, newPassword: body.new_password });
         data = { ok: true };
       } else if (req.method === "GET" && url.pathname === "/api/v1/me/favorites") {
@@ -349,6 +417,7 @@ export function createPublicApiHandler({ service, mpAuthService = null, mpFavori
         } catch {
           throw new PublicApiError(400, "请求正文必须是有效的 JSON。", "INVALID_JSON");
         }
+        mpAuthService.requireUser(authorizationOf(req));
         data = mpFavoritesService.add(user, body.course_id);
       } else {
         let match = url.pathname.match(/^\/api\/v1\/guides\/([^/]+)\/variants\/([^/]+)$/);
@@ -383,17 +452,24 @@ export function createPublicApiHandler({ service, mpAuthService = null, mpFavori
                   } catch {
                     throw new PublicApiError(400, "请求正文必须是有效的 JSON。", "INVALID_JSON");
                   }
-                  data = await service.reactReviewHelpful(decodePathPart(match[1]), body?.reaction ?? null, user.id);
+                  mpAuthService.requireUser(authorizationOf(req));
+                  data = await service.reactReviewHelpful(decodePathPart(match[1]), body?.reaction ?? null, user.id, {
+                    authorize: () => mpAuthService.requireUser(authorizationOf(req)),
+                  });
                 } else if (req.method === "POST" && url.pathname === "/api/v1/guide-assistant/answers") {
                 if (!mpAuthService || !service.guideAssistantAnswer) throw new PublicApiError(503, "问答服务暂未开放。", "AI_UNAVAILABLE");
                 const user = mpAuthService.requireUser(authorizationOf(req));
                 let body;
                 try {
-                  body = await readBody(req);
-                } catch {
+                  // AI 请求体上限 64KiB：覆盖合法中文上界（约 57.6KB），远低于全局 2MiB 解析器上限。
+                  body = await readBody(req, { maxBytes: 64 * 1024, destroyOnLimit: false });
+                } catch (error) {
+                  if (error && error.statusCode === 413) throw new PublicApiError(413, "请求内容过大，请缩短问题或历史记录。", "AI_BODY_TOO_LARGE");
                   throw new PublicApiError(400, "请求正文必须是有效的 JSON。", "INVALID_JSON");
                 }
+                mpAuthService.requireUser(authorizationOf(req));
                 data = await service.guideAssistantAnswer(user.id, body);
+                mpAuthService.requireUser(authorizationOf(req));
               } else if (req.method === "POST" && url.pathname === "/api/v1/reviews") {
                 const ip = clientIp(req);
                 const ugcUser = requirePhoneVerifiedUser(mpAuthService, req);
@@ -404,7 +480,9 @@ export function createPublicApiHandler({ service, mpAuthService = null, mpFavori
                 } catch {
                   throw new PublicApiError(400, "请求正文必须是有效的 JSON。", "INVALID_JSON");
                 }
+                requirePhoneVerifiedUser(mpAuthService, req);
                 data = await service.submitReview(body, { clientIp: ip, userAgent: req.headers["user-agent"], userId: ugcUser.id, notify,
+                  authorize: () => requirePhoneVerifiedUser(mpAuthService, req),
                   onSubmitted(result) {
                     eventTargetId = result.reviewId || "";
                     eventResult = eventTargetId ? (result.pending ? "pending" : "ok") : "ignored";
@@ -421,7 +499,7 @@ export function createPublicApiHandler({ service, mpAuthService = null, mpFavori
       }
       }
       }
-      response = { status: 200, body: responseBody(data), options: { cache: req.method === "GET" && !authorizationOf(req) && !url.pathname.startsWith("/api/v1/me") && !url.pathname.startsWith("/api/v1/auth/") && !url.pathname.startsWith("/api/v1/donate/order-status") && url.pathname !== "/api/v1/health", setCookies } };
+      response = { status: identityStatus, body: responseBody(data), options: { cache: req.method === "GET" && !dependsOnModeratedContent(url.pathname) && !dependsOnClientNetwork(url.pathname) && !authorizationOf(req) && !url.pathname.startsWith("/api/v1/me") && !url.pathname.startsWith("/api/v1/auth/") && !url.pathname.startsWith("/api/v1/donate/order-status") && url.pathname !== "/api/v1/health", setCookies } };
     } catch (error) {
       const statusCode = error instanceof PublicApiError ? error.statusCode : 500;
       const code = error instanceof PublicApiError ? error.code : "INTERNAL_ERROR";

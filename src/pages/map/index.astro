@@ -1,0 +1,60 @@
+---
+import Layout from "../../layouts/Layout.astro";
+import { markdownToHtml, markdownToPlainText } from "../../lib/markdown";
+import { campusMapPageAtBuild } from "../../lib/campus-map-page";
+import { CAMPUS_MAP_2D_URL, CAMPUS_MAP_URL } from "../../../server/campus-map-page-model.mjs";
+
+// 访客先在这里看到介绍，点按钮后才进入地图本体（/campus-map/，约 1MB 的独立页面，不在这一页加载）。
+const page = campusMapPageAtBuild();
+const description = markdownToPlainText(page.intro).slice(0, 100)
+  || "NKUStudy 校园地图：津南校区 3D 校园导览，搜索教学楼、食堂、宿舍与校园地标。";
+---
+
+<Layout title={page.title} eyebrow={page.eyebrow} description={description}>
+  <section class="content">
+    <article class="panel">
+      <div class="panel-header">
+        <h2>{page.title}</h2>
+      </div>
+      <div class="panel-body">
+        <div class="markdown-body" set:html={markdownToHtml(page.intro)} />
+        <div class="map-entry">
+          {page.enabled ? (
+            <>
+              <a class="button" href={CAMPUS_MAP_URL}>{page.primaryLabel}</a>
+              {page.secondaryLabel && <a class="button secondary" href={CAMPUS_MAP_2D_URL}>{page.secondaryLabel}</a>}
+            </>
+          ) : (
+            <p class="muted">校园地图暂未开放，敬请期待。</p>
+          )}
+        </div>
+        {page.credits && <p class="map-credits">{page.credits}</p>}
+        <p class="field-hint">地图是同学共建的校园导览试验模型，目前仅覆盖津南校区，不用于精确导航或测距。底图数据 © OpenStreetMap contributors，按 ODbL 协议使用。</p>
+      </div>
+    </article>
+  </section>
+</Layout>
+
+<style>
+  .map-entry {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 22px;
+  }
+
+  .map-entry .muted {
+    margin: 0;
+  }
+
+  .map-credits {
+    margin: 16px 0 0;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .field-hint {
+    margin: 10px 0 0;
+  }
+</style>

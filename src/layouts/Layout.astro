@@ -1,28 +1,65 @@
 ---
 import "../styles/global.css";
-import { readBuildData } from "../lib/runtime-data";
+import "../styles/skin.css";
+import { readBuildData, readOptionalBuildData } from "../lib/runtime-data";
 import { markdownToHtml } from "../lib/markdown";
+import { normalizeWatermark, watermarkOverrideCss } from "../../server/watermark-settings.mjs";
+import { normalizeAnnouncements, popupAnnouncement } from "../../server/announcements-model.mjs";
+import { CAMPUS_MAP_INTRO_URL } from "../../server/campus-map-page-model.mjs";
+import { campusMapPageAtBuild } from "../lib/campus-map-page";
+import {
+  DEFAULT_DESCRIPTION,
+  SITE_NAME,
+  SITE_NOINDEX,
+  absoluteUrl,
+  canonicalPath,
+  clipDescription,
+  pageTitle,
+} from "../lib/seo";
 
 type Props = {
   title?: string;
   eyebrow?: string;
   shellClass?: string;
   brandIcon?: string;
+  /** 页面描述；留空时用站点默认描述。 */
+  description?: string;
+  /** 后台、个人页、表单页等不收录的页面传 true。 */
+  noindex?: boolean;
+  /** 不弹出新公告的页面（如后台）传 false。 */
+  announcementPopup?: boolean;
 };
 
-const { title = "NKUStudy", eyebrow, shellClass, brandIcon } = Astro.props;
+const { title = SITE_NAME, eyebrow, shellClass, brandIcon, description, noindex = false, announcementPopup: announcementPopupEnabled = true } = Astro.props;
 const footerConfig = readBuildData("footer.json");
+// 站点水印：watermark.json 还不存在（从未保存过）时取出厂默认；关闭时整层不渲染。
+const watermark = normalizeWatermark(readOptionalBuildData("watermark.json"));
+const watermarkStyle = watermarkOverrideCss(watermark);
+// 弹出公告：已发布、勾选了「弹出提示」的最新一条。只把展示要用的字段放进页面，正文按 Markdown 渲染（不允许原始 HTML）。
+const announcementPopup = announcementPopupEnabled ? popupAnnouncement(normalizeAnnouncements(readOptionalBuildData("announcements.json"))) : null;
+const announcementPopupPayload = announcementPopup
+  ? { id: announcementPopup.id, title: announcementPopup.title, html: markdownToHtml(announcementPopup.content), publishedAt: announcementPopup.publishedAt, popupExpiresAt: announcementPopup.popupExpiresAt }
+  : null;
+// 校园地图：后台关闭入口后侧栏不再显示「校园地图」（地图本体 /campus-map/ 仍可直接访问）。
+const campusMapPage = campusMapPageAtBuild();
 const nav = [
-  { href: "/", label: "首页", icon: "home" },
-  { href: "/courses/", label: "课程", icon: "book" },
-  { href: "/guides/", label: "学习指南针", icon: "compass" },
-  { href: "/reviews/", label: "评价", icon: "star" },
-  { href: "/participate/", label: "参与", icon: "spark" },
-  { href: "/feedback/", label: "反馈", icon: "message" },
-  { href: "/friends/", label: "友链", icon: "link" },
-  { href: "/about/", label: "关于", icon: "info" },
+  { group: "资源", items: [
+    { href: "/", label: "首页", icon: "home" },
+    { href: "/courses/", label: "课程资料", icon: "book" },
+    { href: "/guides/", label: "学习指南针", icon: "compass" },
+    { href: "/reviews/", label: "课程评价", icon: "star" },
+    // 入口指向介绍页 /map/，访客看完介绍再点按钮进入地图。
+    ...(campusMapPage.enabled ? [{ href: CAMPUS_MAP_INTRO_URL, label: "校园地图", icon: "map" }] : []),
+  ] },
+  { group: "社区", items: [
+    { href: "/announcements/", label: "公告", icon: "megaphone" },
+    { href: "/participate/", label: "参与共建", icon: "spark" },
+    { href: "/feedback/", label: "问题反馈", icon: "message" },
+    { href: "/friends/", label: "友链", icon: "link" },
+    { href: "/about/", label: "关于", icon: "info" },
+  ] },
 ];
-const icons = {
+const icons: Record<string, string> = {
   compass: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m16 8-2.5 5.5L8 16l2.5-5.5L16 8Z"/></svg>',
   home: '<svg viewBox="0 0 24 24"><path d="m4 11 8-7 8 7"/><path d="M6 10v10h12V10"/><path d="M10 20v-6h4v6"/></svg>',
   book: '<svg viewBox="0 0 24 24"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4H20v15H6.5A2.5 2.5 0 0 0 4 21.5v-15Z"/><path d="M8 8h8M8 12h6"/></svg>',
@@ -31,8 +68,14 @@ const icons = {
   message: '<svg viewBox="0 0 24 24"><path d="M5 5h14v10H8l-3 3V5Z"/><path d="M8 9h8M8 12h5"/></svg>',
   link: '<svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.1 0l2-2a5 5 0 0 0-7.1-7.1l-1.1 1.1"/><path d="M14 11a5 5 0 0 0-7.1 0l-2 2A5 5 0 0 0 12 20.1l1.1-1.1"/></svg>',
   info: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 10v6M12 7.5v.1"/></svg>',
+  megaphone: '<svg viewBox="0 0 24 24"><path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/></svg>',
+  map: '<svg viewBox="0 0 24 24"><path d="m9 4-5 2v14l5-2 6 2 5-2V4l-5 2-6-2Z"/><path d="M9 4v14M15 6v14"/></svg>',
 };
 const currentPath = Astro.url.pathname;
+const pageDescription = clipDescription(description, 110) || DEFAULT_DESCRIPTION;
+const indexable = !noindex && !SITE_NOINDEX;
+const canonical = absoluteUrl(canonicalPath(currentPath));
+const documentTitle = pageTitle(title);
 const footer = {
   enabled: footerConfig.enabled === true,
   showVisitCount: footerConfig.showVisitCount !== false,
@@ -56,47 +99,97 @@ const footer = {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="NKUStudy - 南开课程评价与学习资源导航。" />
-    <title>{title === "NKUStudy" ? title : `${title} | NKUStudy`}</title>
+    <title>{documentTitle}</title>
+    <meta name="description" content={pageDescription} />
+    <link rel="canonical" href={canonical} />
+    <meta name="robots" content={indexable ? "index, follow" : "noindex, nofollow"} />
+    {indexable && (
+      <meta property="og:type" content="website" />
+      <meta property="og:site_name" content={SITE_NAME} />
+      <meta property="og:title" content={documentTitle} />
+      <meta property="og:description" content={pageDescription} />
+      <meta property="og:url" content={canonical} />
+      <meta property="og:locale" content="zh_CN" />
+      <meta name="twitter:card" content="summary" />
+    )}
+    <meta name="theme-color" content="#f6f6f7" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#1b1b1f" media="(prefers-color-scheme: dark)" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/site-icon/favicon-32.png" />
+    <link rel="stylesheet" href="/theme.css" />
+    {watermarkStyle && <style is:inline set:html={watermarkStyle} />}
+    <link rel="apple-touch-icon" href="/site-icon/apple-touch-180.png" />
     <script is:inline>
       (() => {
         const saved = localStorage.getItem("nkustudy-theme");
         const prefersDark = window.matchMedia?.("(prefers-color-scheme: dark)").matches;
         document.documentElement.dataset.theme = saved || (prefersDark ? "dark" : "light");
+        // 本机配色预览：后台面板写入 localStorage，全站页面同步生效（仅本浏览器）。
+        try {
+          const raw = localStorage.getItem("nkustudy-theme-preview");
+          if (raw) {
+            const preview = JSON.parse(raw);
+            const blocks = [];
+            for (const [mode, selector] of [["light", ":root:root"], ["dark", ':root:root[data-theme="dark"]']]) {
+              const entries = Object.entries((preview && preview[mode]) || {}).filter(([k, v]) => typeof k === "string" && k.startsWith("--") && typeof v === "string" && v.length < 64);
+              if (!entries.length) continue;
+              blocks.push(selector + "{" + entries.map(([k, v]) => k + ":" + v + ";").join("") + "}");
+            }
+            if (blocks.length) {
+              const style = document.createElement("style");
+              style.id = "nkustudy-theme-preview";
+              style.textContent = blocks.join("");
+              document.head.append(style);
+            }
+          }
+        } catch { /* 预览数据损坏时静默忽略 */ }
       })();
     </script>
   </head>
   <body>
+    {watermark.enabled && <div class="site-watermark" aria-hidden="true"></div>}
+    {SITE_NOINDEX && (
+      <div class="env-banner" role="note">预览环境 · 这里的数据是主站的副本，写操作不影响 nkustudy.top</div>
+    )}
     <div class:list={["app-shell", shellClass]} id="app-shell">
       <aside class="sidebar">
-        <div class="brand-row">
-          <a class="brand" href="/">
-            {brandIcon ? (
-              <span class="brand-mark brand-mark-image" aria-hidden="true">
-                <img src={brandIcon} alt="" width="38" height="38" />
-              </span>
-            ) : <span class="brand-mark" aria-hidden="true" set:html={icons.book} />}
-            <span class="brand-text">
-              <strong>NKUStudy</strong>
-              <small>Course Resources</small>
-            </span>
-          </a>
-          <button class="sidebar-toggle" id="sidebar-toggle" type="button" aria-label="收拢侧边栏" title="收拢侧边栏">‹</button>
-        </div>
+        <a class="brand" href="/">
+          <span class="brand-mark brand-mark-image" aria-hidden="true">
+            <img src={brandIcon || "/site-icon/icon-512.png"} alt="" width="38" height="38" />
+          </span>
+          <span class="brand-text">
+            <strong>NKUStudy</strong>
+            <small>南开课程资料与评价</small>
+          </span>
+        </a>
         <nav class="side-nav" aria-label="主导航">
-          {nav.map((item) => (
-            <a href={item.href} class:list={{ active: currentPath === item.href || (item.href !== "/" && currentPath.startsWith(item.href)) }}>
-              <span class="nav-icon" set:html={icons[item.icon]} />
-              <span class="nav-label">{item.label}</span>
-            </a>
+          {nav.map((section) => (
+            <div class="nav-group">
+              <span class="nav-group-label">{section.group}</span>
+              {section.items.map((item) => (
+                <a href={item.href} class:list={{ active: currentPath === item.href || (item.href !== "/" && currentPath.startsWith(item.href)) }}>
+                  <span class="nav-icon" set:html={icons[item.icon]} />
+                  <span class="nav-label">{item.label}</span>
+                </a>
+              ))}
+            </div>
           ))}
         </nav>
+        <div class="sidebar-foot">
+          <a class="sidebar-support" href="/donate/">
+            <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10Z"/></svg></span>
+            <span class="nav-label">支持我们</span>
+          </a>
+          <button class="sidebar-toggle" id="sidebar-toggle" type="button" aria-label="收拢侧边栏" title="收拢侧边栏">
+            <span class="sidebar-toggle-icon" aria-hidden="true">‹</span>
+            <span class="nav-label">收起侧栏</span>
+          </button>
+        </div>
       </aside>
       <main class="main">
         <header class="topbar">
-          <div>
+          <div class="topbar-heading">
             {eyebrow && <p class="eyebrow">{eyebrow}</p>}
-            <h1>{title}</h1>
+            <h1>{title === SITE_NAME ? SITE_NAME : title}</h1>
           </div>
           <div class="top-actions">
             <button class="top-link" id="login-btn" type="button" style="display:none;" onclick="document.getElementById('auth-modal').showModal()">登录</button>
@@ -108,7 +201,7 @@ const footer = {
                 <svg viewBox="0 0 24 24"><path d="M21 14.5A8.5 8.5 0 0 1 9.5 3 7 7 0 1 0 21 14.5Z"/></svg>
               </span>
             </button>
-            <a class="top-link" href="https://pan.nkustudy.top" target="_blank" rel="noreferrer">OpenList</a>
+            <a class="top-link top-link-plain" href="https://pan.nkustudy.top" target="_blank" rel="noreferrer">OpenList</a>
           </div>
         </header>
         <slot />
@@ -125,11 +218,14 @@ const footer = {
                     item.url ? <a href={item.url} target="_blank" rel="noreferrer">{item.label}</a> : <span>{item.label}</span>
                   ))}
                 </span>
-                <span class="footer-maintainers">
-                  <a href="/privacy/">隐私政策与用户协议</a>
-                </span>
               </p>
             )}
+            <p class="footer-links">
+              <a href="/privacy/">隐私政策与用户协议</a>
+              <a href="/report/?category=infringement">侵权 / 版权投诉</a>
+              <a href="/feedback/">问题反馈</a>
+              <a href="/network/">网络检测</a>
+            </p>
           </footer>
         )}
       </main>
@@ -190,10 +286,11 @@ const footer = {
         <p id="auth-status" style="text-align:center;font-size:0.85em;color:#dc2626;margin:8px 0 0;"></p>
       </dialog>
       <script>
+        import { requireElement } from "../lib/browser-dom";
         import { createWebLoginController } from "../lib/web-login-controller.js";
 
         (async () => {
-          const loginBtn = document.querySelector("#login-btn");
+          const loginBtn = requireElement("#login-btn", HTMLButtonElement);
           try {
             const r = await fetch("/api/v1/auth/web-login", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
             if (r.ok) {
@@ -226,14 +323,14 @@ const footer = {
           },
           onLogin() { location.href = "/me/"; },
         });
-        function authSwitchTab(wechat) {
-          const status = document.querySelector("#auth-status");
+        function authSwitchTab(wechat: boolean) {
+          const status = requireElement("#auth-status", HTMLElement);
           if (status) status.textContent = "";
           document.querySelector("#auth-tab-password")?.classList.toggle("secondary", wechat);
           document.querySelector("#auth-tab-wechat")?.classList.toggle("secondary", !wechat);
-          document.querySelector("#auth-login-form").style.display = wechat ? "none" : "";
-          document.querySelector("#auth-register-form").style.display = "none";
-          document.querySelector("#auth-wechat-form").style.display = wechat ? "" : "none";
+          requireElement("#auth-login-form", HTMLElement).style.display = wechat ? "none" : "";
+          requireElement("#auth-register-form", HTMLElement).style.display = "none";
+          requireElement("#auth-wechat-form", HTMLElement).style.display = wechat ? "" : "none";
           if (wechat) qrLogin.start(); else qrLogin.stop();
         }
         document.querySelector("#auth-tab-password")?.addEventListener("click", () => authSwitchTab(false));
@@ -242,26 +339,26 @@ const footer = {
         qrCheck?.addEventListener("click", () => qrLogin.check());
         // Reopening must not display an old ticket whose polling has stopped.
         authModal?.addEventListener("close", () => authSwitchTab(false));
-        document.querySelector("#auth-show-register")?.addEventListener("click", (e) => { e.preventDefault(); document.querySelector("#auth-login-form").style.display = "none"; document.querySelector("#auth-register-form").style.display = ""; });
-        document.querySelector("#auth-show-login")?.addEventListener("click", (e) => { e.preventDefault(); document.querySelector("#auth-register-form").style.display = "none"; document.querySelector("#auth-login-form").style.display = ""; });
+        document.querySelector("#auth-show-register")?.addEventListener("click", (e) => { e.preventDefault(); requireElement("#auth-login-form", HTMLElement).style.display = "none"; requireElement("#auth-register-form", HTMLElement).style.display = ""; });
+        document.querySelector("#auth-show-login")?.addEventListener("click", (e) => { e.preventDefault(); requireElement("#auth-register-form", HTMLElement).style.display = "none"; requireElement("#auth-login-form", HTMLElement).style.display = ""; });
         document.querySelector("#auth-login-submit")?.addEventListener("click", async () => {
-          const status = document.querySelector("#auth-status");
+          const status = requireElement("#auth-status", HTMLElement);
           status.textContent = "";
           try {
-            const r = await fetch("/api/v1/auth/web-login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ nickname: document.querySelector("#auth-nickname").value, password: document.querySelector("#auth-password").value }) });
+            const r = await fetch("/api/v1/auth/web-login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ nickname: requireElement("#auth-nickname", HTMLInputElement).value, password: requireElement("#auth-password", HTMLInputElement).value }) });
             const d = await r.json();
             if (!r.ok || d.code !== 0) { status.textContent = d.message || "登录失败"; return; }
             location.href = "/me/";
           } catch { status.textContent = "网络错误"; }
         });
         document.querySelector("#auth-register-submit")?.addEventListener("click", async () => {
-          const status = document.querySelector("#auth-status");
+          const status = requireElement("#auth-status", HTMLElement);
           status.textContent = "";
-          const pw = document.querySelector("#reg-password").value;
-          const pw2 = document.querySelector("#reg-password2").value;
+          const pw = requireElement("#reg-password", HTMLInputElement).value;
+          const pw2 = requireElement("#reg-password2", HTMLInputElement).value;
           if (pw !== pw2) { status.textContent = "两次密码不一致"; return; }
           try {
-            const r = await fetch("/api/v1/auth/web-register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ nickname: document.querySelector("#reg-nickname").value, password: pw }) });
+            const r = await fetch("/api/v1/auth/web-register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ nickname: requireElement("#reg-nickname", HTMLInputElement).value, password: pw }) });
             const d = await r.json();
             if (!r.ok || d.code !== 0) { status.textContent = d.message || "注册失败"; return; }
             location.href = "/me/";
@@ -282,26 +379,32 @@ const footer = {
       const isNarrowScreen = window.matchMedia?.("(max-width: 900px)").matches;
       const storedCollapsed = localStorage.getItem("nkustudy-sidebar-collapsed");
       // 窄屏默认收起，用户点开过才展开；宽屏保持记忆、默认展开。
-      const collapsed = isNarrowScreen ? storedCollapsed !== "false" : storedCollapsed === "true";
-      if (collapsed) {
-        shell?.setAttribute("data-sidebar-collapsed", "true");
-        sidebarToggle?.setAttribute("aria-label", "展开侧边栏");
-        sidebarToggle?.setAttribute("title", "展开侧边栏");
-        if (sidebarToggle) sidebarToggle.textContent = "›";
-      }
+      // toggleAttribute(name, true) 只会写入空值属性（data-sidebar-collapsed=""），样式匹配的是 ="true"，所以显式设值。
+      const applySidebarState = (collapsed: boolean) => {
+        if (shell) {
+          if (collapsed) shell.setAttribute("data-sidebar-collapsed", "true");
+          else shell.removeAttribute("data-sidebar-collapsed");
+        }
+        sidebarToggle?.setAttribute("aria-expanded", String(!collapsed));
+        sidebarToggle?.setAttribute("aria-label", collapsed ? "展开侧边栏" : "收拢侧边栏");
+        sidebarToggle?.setAttribute("title", collapsed ? "展开侧边栏" : "收拢侧边栏");
+        // 收起后菜单项只剩图标（文字是 display:none）：用 title / aria-label 补上名称。
+        document.querySelectorAll<HTMLElement>(".side-nav a, .sidebar-support").forEach((link) => {
+          const label = link.querySelector(".nav-label")?.textContent?.trim();
+          if (!label) return;
+          if (collapsed) {
+            link.title = label;
+            link.setAttribute("aria-label", label);
+          } else {
+            link.removeAttribute("title");
+            link.removeAttribute("aria-label");
+          }
+        });
+      };
+      applySidebarState(isNarrowScreen ? storedCollapsed !== "false" : storedCollapsed === "true");
       sidebarToggle?.addEventListener("click", () => {
         const next = shell?.getAttribute("data-sidebar-collapsed") !== "true";
-        if (next) {
-          shell?.setAttribute("data-sidebar-collapsed", "true");
-          sidebarToggle.textContent = "›";
-          sidebarToggle.setAttribute("aria-label", "展开侧边栏");
-          sidebarToggle.setAttribute("title", "展开侧边栏");
-        } else {
-          shell?.removeAttribute("data-sidebar-collapsed");
-          sidebarToggle.textContent = "‹";
-          sidebarToggle.setAttribute("aria-label", "收拢侧边栏");
-          sidebarToggle.setAttribute("title", "收拢侧边栏");
-        }
+        applySidebarState(next);
         localStorage.setItem("nkustudy-sidebar-collapsed", String(next));
       });
       themeToggle?.addEventListener("click", () => {
@@ -317,8 +420,8 @@ const footer = {
       });
 
       const runtimeEl = document.querySelector("#site-runtime");
-      const footer = document.querySelector(".site-footer");
-      const parseStartedAt = (value) => {
+      const footer = document.querySelector<HTMLElement>(".site-footer");
+      const parseStartedAt = (value: unknown) => {
         const normalized = String(value || "")
           .trim()
           .replace(" ", "T")
@@ -377,5 +480,94 @@ const footer = {
       updateVisitCount();
       updateThemeButton();
     </script>
+    {
+      announcementPopupPayload && (
+        <script type="application/json" id="site-popup-announcement" set:html={JSON.stringify(announcementPopupPayload).replaceAll("<", "\\u003c")} />
+      )
+    }
+    {
+      announcementPopupPayload && (
+        <script>
+          import { shouldShowAnnouncementPopup } from "../../server/announcements-model.mjs";
+
+          type PopupPayload = { id: string; title: string; html: string; publishedAt: string; popupExpiresAt: number };
+          const node = document.querySelector<HTMLScriptElement>("#site-popup-announcement");
+          let payload: PopupPayload | null = null;
+          try {
+            payload = node ? (JSON.parse(node.textContent || "null") as PopupPayload | null) : null;
+          } catch {
+            payload = null;
+          }
+          if (payload) {
+            const popup = payload;
+            // 勾选「不再弹出」的公告 id 记在本机；只是关掉（没勾选）的记在本次浏览里，下次打开还会弹。
+            const DISMISSED = "nkustudy-announcement-dismissed";
+            const CLOSED = "nkustudy-announcement-closed";
+            const read = (storage: Storage, key: string) => {
+              try {
+                return storage.getItem(key);
+              } catch {
+                return null;
+              }
+            };
+            const write = (storage: Storage, key: string, value: string) => {
+              try {
+                storage.setItem(key, value);
+              } catch { /* 隐私模式下写不进去：下次打开还会弹 */ }
+            };
+            const shouldShow = () => shouldShowAnnouncementPopup(popup, { dismissedId: read(localStorage, DISMISSED), closedId: read(sessionStorage, CLOSED) });
+            if (shouldShow()) {
+              window.setTimeout(() => {
+                if (!shouldShow()) return;
+                const dialog = document.createElement("dialog");
+                dialog.className = "announcement-dialog";
+                dialog.setAttribute("aria-labelledby", "announcement-popup-title");
+                dialog.innerHTML = `
+                  <form method="dialog" class="announcement-popup">
+                    <button class="announcement-popup-close" value="close" aria-label="关闭" type="submit">×</button>
+                    <p class="announcement-popup-date"></p>
+                    <h2 id="announcement-popup-title"></h2>
+                    <div class="announcement-popup-body markdown-body"></div>
+                    <div class="announcement-popup-foot">
+                      <label class="announcement-popup-dismiss"><input type="checkbox" name="dismiss" value="1" />不再弹出这条公告</label>
+                      <span class="announcement-popup-links">
+                        <a class="announcement-popup-link" href="/announcements/#${popup.id}">查看这条公告</a>
+                        <button class="button" value="ok" type="submit" autofocus>我知道了</button>
+                      </span>
+                    </div>
+                  </form>`;
+                // 标题走 textContent；正文是构建期按 Markdown 渲染的结果（不包含原始 HTML）。
+                (dialog.querySelector("h2") as HTMLElement).textContent = popup.title;
+                (dialog.querySelector(".announcement-popup-body") as HTMLElement).innerHTML = popup.html;
+                const date = new Date(popup.publishedAt);
+                (dialog.querySelector(".announcement-popup-date") as HTMLElement).textContent = Number.isNaN(date.getTime())
+                  ? "公告"
+                  : `公告 · ${date.toLocaleDateString("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "long", day: "numeric" })}`;
+                const remember = () => {
+                  const dismiss = (dialog.querySelector<HTMLInputElement>('input[name="dismiss"]')?.checked) ?? false;
+                  if (dismiss) write(localStorage, DISMISSED, popup.id);
+                  else write(sessionStorage, CLOSED, popup.id);
+                };
+                // 关闭方式有三种：按钮/回车提交表单、Esc、点遮罩。提交和点遮罩时立刻记录（close 事件要等下一帧才派发）；
+                // close 事件负责 Esc 的情况并移除节点，重复写入的值相同。
+                (dialog.querySelector("form") as HTMLFormElement).addEventListener("submit", remember);
+                dialog.addEventListener("click", (event) => {
+                  if (event.target === dialog) {
+                    remember();
+                    dialog.close("backdrop");
+                  }
+                });
+                dialog.addEventListener("close", () => {
+                  remember();
+                  dialog.remove();
+                });
+                document.body.append(dialog);
+                dialog.showModal();
+              }, 400);
+            }
+          }
+        </script>
+      )
+    }
   </body>
 </html>

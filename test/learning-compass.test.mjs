@@ -16,19 +16,21 @@ function collectObjectKeys(value, keys = new Set()) {
   return keys;
 }
 
-test("snapshot has validated counts: 5 categories, 33 guides, 29 variants, 205 chunks, 35 sources", () => {
+test("snapshot has validated counts: 5 categories, 96 guides (18 retrievable), 29 variants, 205 chunks, 35 sources", () => {
   assert.equal(service.categories().length, 5);
   const list = service.guides(new URLSearchParams("page=1&page_size=100"));
-  assert.equal(list.total, 33);
+  // 2026-11 起收录 96 篇：其中 78 篇是「生存手册」类（student_experience），不进入 AI 检索语料。
+  assert.equal(list.total, 96);
   const counts = Object.fromEntries(list.facets.categories.map((item) => [item.value, item.count]));
   assert.deepEqual(counts, {
     "course-study": 10,
     "exam-grade": 3,
     "student-status-graduation": 4,
-    "academic-development": 13,
+    "academic-development": 76,
     "rules-rights": 3,
   });
   assert.equal(service.retrievalChunks().length, 205);
+  assert.equal(new Set(service.retrievalChunks().map((chunk) => chunk.guide_id)).size, 18);
   const transfer = service.guide("transfer-major-2026");
   assert.equal(transfer.variants.length, 29);
   assert.equal(transfer.content_type, "multi_variant");
@@ -78,9 +80,11 @@ test("variant endpoint isolates college content and validates ids", () => {
   assert.throws(() => service.guideVariant("missing-guide", "x"), /指南不存在/);
 });
 
-test("search projection lists 33 top-level guides with transfer exactly once", () => {
+test("search projection lists all 96 top-level guides with unique ids and transfer exactly once", () => {
+  // 搜索索引覆盖全部指南（含「生存手册」类），每篇只出现一次。
   const items = service.searchItems();
-  assert.equal(items.length, 33);
+  assert.equal(items.length, 96);
+  assert.equal(new Set(items.map((item) => item.id)).size, 96);
   assert.equal(items.filter((item) => item.id === "transfer-major-2026").length, 1);
   const transfer = items.find((item) => item.id === "transfer-major-2026");
   assert.ok(transfer.tags.some((tag) => tag.includes("学院")), "学院名应进入搜索标签");
