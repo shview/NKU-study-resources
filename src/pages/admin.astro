@@ -2462,9 +2462,9 @@ import "vditor/dist/index.css";
 
     // ===== 校园网下载限制：GET/PUT /admin-api/campus-network（revision CAS，保存即生效，不需重新发布） =====
     type CampusNetworkView = AdminApiResponses["/campus-network"];
-    type CampusNetworkDraft = { mode: "off" | "enforced"; cidrs: string[]; message: string };
+    type CampusNetworkDraft = { mode: "off" | "enforced"; cidrs: string[]; title: string; message: string };
     let campusNetworkView: CampusNetworkView | null = null;
-    let campusNetworkDraft: CampusNetworkDraft = { mode: "off", cidrs: [], message: "" };
+    let campusNetworkDraft: CampusNetworkDraft = { mode: "off", cidrs: [], title: "", message: "" };
     // 候选网段来自注册信息（APNIC / CERNIC）与校园网实测（2026-12-03）；没有覆盖三个校区的所有网络，填入后仍需在检测页逐个位置确认。
     // 不收 221.238.246.0/25（登记名相近但未确认是南开）与 202.113.224.0/20（TJNKU-CN，归属不明）。
     const CAMPUS_REFERENCE_CIDRS = [
@@ -2488,6 +2488,7 @@ import "vditor/dist/index.css";
       return {
         mode: view.data?.mode === "enforced" ? "enforced" : "off",
         cidrs: Array.isArray(view.data?.cidrs) ? [...view.data.cidrs] : [],
+        title: view.data?.title || "",
         message: view.data?.message || "",
       };
     }
@@ -2551,6 +2552,7 @@ import "vditor/dist/index.css";
         selectField("下载限制", campusNetworkDraft.mode, [["off", "未开启（任何网络都可以下载）"], ["enforced", "已开启（仅校园网 IP 可下载）"]], (value) => { campusNetworkDraft.mode = value === "enforced" ? "enforced" : "off"; }),
         cidrsField,
         reference,
+        field("提示标题（小程序弹窗的标题；留空用默认，最多 40 字）", campusNetworkDraft.title, (value) => { campusNetworkDraft.title = value; }),
         field("非校园网用户看到的提示（留空用默认文案，最多 200 字）", campusNetworkDraft.message, (value) => { campusNetworkDraft.message = value; }),
       );
     }

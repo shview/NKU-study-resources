@@ -48,7 +48,7 @@
 | `GET` | `/api/v1/courses` | 公开 | 搜索、筛选和分页课程 |
 | `GET` | `/api/v1/courses/:courseUid` | 公开 | 课程详情 |
 | `GET` | `/api/v1/courses/:courseUid/resources` | 公开 | 课程资源与 R2 下载地址 |
-| `GET` | `/api/v1/network/access` | 公开、no-store | 当前请求 IP 是否属于校园网及下载限制模式（off 模式也如实返回判定） |
+| `GET` | `/api/v1/network/access` | 公开、no-store | 当前请求 IP 是否属于校园网及下载限制模式（off 模式也如实返回判定；enforced 模式下带后台配置的提示标题 `title` 与文案 `message`） |
 | `GET` | `/api/v1/resources/download-url` | 公开、按 IP 限流、no-store | 按校园网策略换取文件下载地址：off 返回公开直链；enforced 下校园网返回预签名地址或公开直链，非校园网 403 |
 | `GET` | `/api/v1/review-groups` | 公开 | 评价分组列表 |
 | `GET` | `/api/v1/review-groups/:groupKey` | 公开 | 某评价分组及评价明细 |
@@ -91,7 +91,7 @@
 | `POST` | `/admin-api/content-images/cleanup` | Cookie（content.edit） | 清理指定归属未被引用的内容图片 |
 | `POST` | `/admin-api/sync-r2` | Cookie（需相应权限） | 从 R2 同步一门课程 |
 | `POST` | `/admin-api/sync-r2-all` | Cookie（需相应权限） | 从 R2 重建/合并全部课程树 |
-| `GET` | `/admin-api/campus-network` | Cookie（campus-network.manage） | 读取校园网下载限制设置（模式、IP 段、文案）与 revision |
+| `GET` | `/admin-api/campus-network` | Cookie（campus-network.manage） | 读取校园网下载限制设置（模式、IP 段、提示标题与文案）与 revision |
 | `PUT` | `/admin-api/campus-network` | Cookie（campus-network.manage） | 保存校园网下载限制设置（revision CAS，不重建网站） |
 | `POST` | `/admin-api/delete-r2` | Cookie；已禁用 | 旧 R2 删除接口，固定 410 |
 | `POST` | `/admin-api/delete-r2-course` | Cookie；已禁用 | 旧课程 R2 删除接口，固定 410 |
@@ -635,7 +635,7 @@ curl -sS 'https://nkustudy.top/api/v1/courses/<COURSE_UID>/resources'
 ```
 
 - `campus`：当前请求 IP 是否命中后台配置的校园网段。**`mode` 为 `off` 时也如实返回**，用于上线前在校园网内实测出口 IP 是否命中。
-- `mode`：`off` 或 `enforced`。`enforced` 时额外返回 `message`（后台配置的中文提示文案，供前端在禁止下载时展示）。
+- `mode`：`off` 或 `enforced`。`enforced` 时额外返回 `title` 与 `message`（后台配置的提示标题与中文文案，供客户端在禁止下载时原样展示；客户端不要再追加写死的说明）。
 - `ip`：服务端识别到的请求方 IP（只回显调用方自己的地址），用于核对校园网出口 IP。IPv4-mapped IPv6 连接会按 IPv4 判定。
 
 `GET /api/v1/resources/download-url?course=<课程uid>&path=<文件key>`：
@@ -1032,7 +1032,7 @@ curl -sS -b admin.cookies https://nkustudy.top/admin-api/sync-r2-all \
 ```json
 {
   "ok": true,
-  "data": { "version": 1, "enabled": false, "mode": "off", "cidrs": [], "message": "文件下载仅限校园网环境，请连接校园网后再试。", "updated": "" },
+  "data": { "version": 1, "enabled": false, "mode": "off", "cidrs": [], "title": "仅校园网可以下载", "message": "文件下载仅限校园网环境，请连接校园网后再试。", "updated": "" },
   "revision": "<sha256>",
   "privateDownloads": { "ready": false, "reason": "R2_PRIVATE_DOWNLOADS_NOT_ENABLED" },
   "warnings": []
@@ -1041,15 +1041,16 @@ curl -sS -b admin.cookies https://nkustudy.top/admin-api/sync-r2-all \
 
 - `data.mode` 是权威字段（`off` / `enforced`），`data.enabled` 恒等于 `mode === "enforced"`。文件尚未写入时返回上述默认值，等价于关闭。
 - `data.cidrs`：校园网段数组，支持 IPv4、IPv6 与单个 IP；IPv4-mapped IPv6 归一化为 IPv4。非法值在保存时拒绝。
+- `data.title`：提示标题（小程序弹窗的标题），留空用默认值「仅校园网可以下载」。2026-12-05 新增；之前的配置文件里没有这一项时也取默认值。
 - `privateDownloads.ready`：服务器是否已具备签发下载链接的条件。两种后端：配置了本站域名转发（`DOWNLOAD_LINK_ORIGIN` 与 `DOWNLOAD_LINK_SECRET` 齐全）时优先使用它，此时额外返回 `"mode": "forwarded"` 与 `linkOrigin`（规范化后的 `DOWNLOAD_LINK_ORIGIN`）；否则看 R2 预签名的条件（`R2_PRIVATE_DOWNLOADS=1` 且 `R2_*` 凭据齐全），此时不带 `mode`。`reason` 为 `DOWNLOAD_LINK_CONFIG_INCOMPLETE`、`DOWNLOAD_LINK_SECRET_WEAK`、`R2_PRIVATE_DOWNLOADS_NOT_ENABLED`、`R2_CREDENTIALS_INCOMPLETE`、`R2_ACCOUNT_INVALID`、`R2_BUCKET_INVALID` 之一或空串。响应里不出现任何密钥。
 - `mode` 为 `enforced` 而 `privateDownloads.ready` 为 `false` 时，响应额外带 `unenforced: true`，且 `warnings` 明确提示当前仍是演示模式（校园网用户仍拿到公开直链）。`ready` 为 `true` 时 `warnings` 提醒限制尚未真正生效：本站域名转发要把 `resources.nkustudy.top` 前的 Worker 切到 `GATE_MODE=enforce`，R2 预签名要把桶改为私有。
 
-`PUT /admin-api/campus-network` 请求 `{ "data": { "mode?": "...", "cidrs?": ["..."], "message?": "..." }, "expectedRevision": "<GET 返回的 revision>" }`。`data` 中出现的字段覆盖原值，未出现的字段保持不变；`message` 最多 200 字；`cidrs` 最多 64 条；**网段为空时不允许切换到 `enforced`**（否则所有访客都无法下载）。成功返回与 GET 相同的结构（含新的 `revision`）。它不触发 Astro 构建或网站发布。
+`PUT /admin-api/campus-network` 请求 `{ "data": { "mode?": "...", "cidrs?": ["..."], "title?": "...", "message?": "..." }, "expectedRevision": "<GET 返回的 revision>" }`。`data` 中出现的字段覆盖原值，未出现的字段保持不变；`title` 最多 40 字，`message` 最多 200 字；`cidrs` 最多 64 条；**网段为空时不允许切换到 `enforced`**（否则所有访客都无法下载）。成功返回与 GET 相同的结构（含新的 `revision`）。它不触发 Astro 构建或网站发布。
 
 | HTTP | 响应 | 含义 |
 | --- | --- | --- |
 | 200 | `{ ok: true, data, revision, privateDownloads, unenforced?, warnings }` | 保存成功（或 GET 成功） |
-| 400 | `{ ok: false, code: "CAMPUS_NETWORK_SETTINGS_INVALID", error, field }` | 网段、模式或文案非法，未写入任何更改 |
+| 400 | `{ ok: false, code: "CAMPUS_NETWORK_SETTINGS_INVALID", error, field }` | 网段、模式、标题或文案非法，未写入任何更改 |
 | 400 | `{ ok: false, code: "CAMPUS_NETWORK_REVISION_REQUIRED", error }` | 缺少 `expectedRevision` |
 | 409 | `{ ok: false, code: "CAMPUS_NETWORK_REVISION_CONFLICT", error, currentRevision }` | 设置已被其他管理员修改；用 `currentRevision` 重新加载后再保存 |
 | 503 | `{ ok: false, code: "CAMPUS_NETWORK_CONFIG_INVALID", error }` | 配置文件无法解析（不是合法 JSON 对象），需运维在服务器上修正文件 |

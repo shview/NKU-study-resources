@@ -4,10 +4,11 @@
  * 代替 R2 自定义域把桶里的文件发给访问者，并决定谁能取课程文件：
  * - avatars/、content/、guide-sources/：公开，任何人都能取，可以缓存。
  * - resources/（课程资源）：必须带本站服务器签发的短期签名链接，签名校验通过才从 R2 取，不缓存。
- * - 其它路径（含 backups/、temp/）：一律不给。
+ * - backups/、temp/（备份与临时文件）：两种模式下一律不给，观测模式下也不交给 R2。
+ * - 其它路径：观测模式照常交给 R2（多半是 404），强制模式返回 404。
  *
  * 两种模式：
- * - observe：只观测。所有请求照常从 R2 取文件，和挂在 Worker 之前的行为一致，
+ * - observe：只观测。除 backups/、temp/ 外的请求照常从 R2 取文件，和挂在 Worker 之前的行为一致，
  *   只在响应头 x-nk-gate 里标出「换成强制模式后会怎样」（would-block）。
  * - enforce：真正拦截。没有有效签名的课程文件返回 403，名单之外的路径返回 404。
  *
@@ -16,7 +17,11 @@
  * - GATE_SECRET：与本站服务器 DOWNLOAD_LINK_SECRET 相同的共享密钥（设为加密变量），至少 32 位。
  * - GATE_MODE：observe 或 enforce。
  * 可选：GATE_PUBLIC_PREFIXES（逗号分隔，默认 avatars/,content/,guide-sources/）、
- *       GATE_SIGNED_PREFIXES（默认 resources/）、GATE_MAX_TTL（签名链接的最长有效期秒数，默认 600）。
+ *       GATE_SIGNED_PREFIXES（默认 resources/）、GATE_MAX_TTL（签名链接的最长有效期秒数，默认 600）、
+ *       GATE_PRIVATE_PREFIXES（两种模式下都不给的目录，逗号分隔，默认 backups/,temp/；优先于公开与签名名单）、
+ *       GATE_CORS_ORIGINS（允许用脚本跨域读取文件的站点来源，逗号分隔，默认 https://nkustudy.top 和
+ *       https://new.nkustudy.top）。课程页「打包下载选中」要在浏览器里跨域读取课程文件，靠的就是这个：
+ *       来源在名单里的请求，响应带 Access-Control-Allow-Origin；R2 存储桶自己的跨域配置在 Worker 后面不再生效。
  *
  * 本文件没有依赖。签名格式与 server/campus-network.mjs 的 signDownloadLink 一致，
  * 由 test/resource-gate-worker.test.mjs 做两边互通验证；改动任何一边都要同时改另一边。
@@ -24,10 +29,17 @@
 
 export const DEFAULT_PUBLIC_PREFIXES = Object.freeze(["avatars/", "content/", "guide-sources/"]);
 export const DEFAULT_SIGNED_PREFIXES = Object.freeze(["resources/"]);
+/** 从来不该公开的目录：备份与临时文件。观测模式下别的路径都放行，只有这些始终回 404。 */
+export const DEFAULT_PRIVATE_PREFIXES = Object.freeze(["backups/", "temp/"]);
 export const DEFAULT_MAX_TTL_SECONDS = 600;
 /** 服务器与 Cloudflare 的时钟可能有出入；有效期超出上限不到这么多秒的链接照常放行。 */
 export const CLOCK_SKEW_SECONDS = 60;
 export const GATE_HEADER = "x-nk-gate";
+/** 可以用脚本跨域读取文件的站点来源（协议 + 域名 + 端口，完整匹配）。 */
+export const DEFAULT_CORS_ORIGINS = Object.freeze(["https://nkustudy.top", "https://new.nkustudy.top"]);
+const CORS_METHODS = "GET, HEAD, OPTIONS";
+/** 浏览器记住预检结果的时间（秒）。 */
+const CORS_MAX_AGE_SECONDS = "86400";
 
 const MODES = Object.freeze(["observe", "enforce"]);
 const EXPIRES_PARAM = "nk_exp";
@@ -62,6 +74,38 @@ export function parseMaxTtl(value) {
   if (value === undefined || value === null || String(value).trim() === "") return DEFAULT_MAX_TTL_SECONDS;
   const seconds = Number(String(value).trim());
   return Number.isSafeInteger(seconds) && seconds >= 1 && seconds <= 604_800 ? seconds : 0;
+}
+
+/** "https://a.top, https://b.top/" → ["https://a.top", "https://b.top"]（小写、去掉末尾斜杠、去重）；空值回落到默认名单。 */
+export function parseCorsOrigins(value) {
+  if (value === undefined || value === null || String(value).trim() === "") return DEFAULT_CORS_ORIGINS;
+  return Object.freeze([...new Set(String(value)
+    .split(",")
+    .map((item) => item.trim().replace(/\/+$/, "").toLowerCase())
+    .filter(Boolean))]);
+}
+
+/**
+ * 请求的来源（Origin 头）在名单里时返回这个来源，否则返回空串。
+ * 凭据不参与（页面以 credentials: "omit" 读取），所以不需要 Access-Control-Allow-Credentials。
+ */
+export function allowedOrigin(request, env) {
+  const origin = String(request.headers.get("origin") || "").trim().toLowerCase();
+  return origin && parseCorsOrigins(env?.GATE_CORS_ORIGINS).includes(origin) ? origin : "";
+}
+
+function isPreflight(request, env) {
+  return request.method === "OPTIONS" && Boolean(allowedOrigin(request, env)) && request.headers.has("access-control-request-method");
+}
+
+/** 响应是否带允许跨域读取的头取决于请求的来源，所以一律带 Vary: Origin。 */
+function withCors(response, origin) {
+  const headers = new Headers(response.headers);
+  const vary = (headers.get("vary") || "").split(",").map((item) => item.trim()).filter(Boolean);
+  if (!vary.some((item) => item.toLowerCase() === "origin")) vary.push("Origin");
+  headers.set("vary", vary.join(", "));
+  if (origin) headers.set("access-control-allow-origin", origin);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
 /** RFC 3986 严格编码：只保留 A-Z a-z 0-9 - _ . ~（encodeURIComponent 会放过的 !'()* 也转义）。 */
@@ -117,10 +161,11 @@ export async function verifyDownloadLink({ secret, path, expires, signature, now
 
 /**
  * 判定一个请求：allow-public（公开目录）、allow-signed（签名目录且签名有效）或 block。
- * block 时 reason 为 signature（签名目录但签名无效）或 outside（名单之外）。
+ * block 时 reason 为 private（两种模式下都不给的目录）、signature（签名目录但签名无效）或 outside（名单之外）。
  */
-export async function decide({ canonical, searchParams, secret, publicPrefixes, signedPrefixes, now, maxTtl }) {
+export async function decide({ canonical, searchParams, secret, publicPrefixes, signedPrefixes, privatePrefixes = DEFAULT_PRIVATE_PREFIXES, now, maxTtl }) {
   if (!canonical || !canonical.key) return { verdict: "block", reason: "outside" };
+  if (privatePrefixes.some((prefix) => canonical.key.startsWith(prefix))) return { verdict: "block", reason: "private" };
   if (publicPrefixes.some((prefix) => canonical.key.startsWith(prefix))) return { verdict: "allow-public", reason: "public" };
   if (signedPrefixes.some((prefix) => canonical.key.startsWith(prefix))) {
     const valid = await verifyDownloadLink({
@@ -229,11 +274,24 @@ function configurationError(env) {
   return "";
 }
 
-/** 处理一个请求。deps.now 用于测试注入时间；deps.prefixes 用于测试注入名单。 */
-export async function handleRequest(request, env, ctx, { now = () => Date.now() / 1000 } = {}) {
+/** 判定一个请求并取文件。deps.now 用于测试注入时间。 */
+async function handleGateRequest(request, env, ctx, { now = () => Date.now() / 1000 } = {}) {
   const problem = configurationError(env);
   if (problem) return textResponse(request, 500, `资源域名门卫没有配置完整：${problem}`, "misconfigured");
   if (request.method !== "GET" && request.method !== "HEAD") {
+    // 浏览器脚本跨域读取前的预检：来源在名单里就直接放行，不碰存储桶；其它方法照旧 405。
+    if (isPreflight(request, env)) {
+      const requestedHeaders = request.headers.get("access-control-request-headers");
+      return new Response(null, {
+        status: 204,
+        headers: {
+          "cache-control": "no-store",
+          "access-control-allow-methods": CORS_METHODS,
+          "access-control-max-age": CORS_MAX_AGE_SECONDS,
+          ...(requestedHeaders ? { "access-control-allow-headers": requestedHeaders } : {}),
+        },
+      });
+    }
     return textResponse(request, 405, "Method not allowed.", "method", { allow: "GET, HEAD" });
   }
 
@@ -247,11 +305,16 @@ export async function handleRequest(request, env, ctx, { now = () => Date.now() 
       secret: env.GATE_SECRET,
       publicPrefixes: parsePrefixes(env.GATE_PUBLIC_PREFIXES, DEFAULT_PUBLIC_PREFIXES),
       signedPrefixes: parsePrefixes(env.GATE_SIGNED_PREFIXES, DEFAULT_SIGNED_PREFIXES),
+      privatePrefixes: parsePrefixes(env.GATE_PRIVATE_PREFIXES, DEFAULT_PRIVATE_PREFIXES),
       now: now(),
       maxTtl: parseMaxTtl(env.GATE_MAX_TTL),
     });
     const enforced = mode === "enforce";
-    const label = verdict === "block" ? (enforced ? "enforce:block" : "observe:would-block") : `${mode}:${verdict}`;
+    const label = reason === "private"
+      ? "deny:private"
+      : verdict === "block" ? (enforced ? "enforce:block" : "observe:would-block") : `${mode}:${verdict}`;
+    // 备份与临时文件从来不该公开：观测模式下也不交给 R2，不查缓存，带签名也不放行。
+    if (reason === "private") return textResponse(request, 404, NOT_FOUND_MESSAGE, label);
     if (verdict === "block" && enforced) {
       return reason === "signature"
         ? textResponse(request, 403, EXPIRED_MESSAGE, label)
@@ -260,7 +323,7 @@ export async function handleRequest(request, env, ctx, { now = () => Date.now() 
     // 观测模式下名单之外、无法解析的路径也照旧交给 R2（多半是 404），只有解析不了的路径直接回 404。
     if (!canonical || !canonical.key) return textResponse(request, 404, NOT_FOUND_MESSAGE, label);
 
-    // 观测模式下所有请求照常放行并且可以缓存，和挂在 Worker 之前一样；
+    // 观测模式下走到这里的请求照常放行并且可以缓存，和挂在 Worker 之前一样；
     // 强制模式下只有公开目录走缓存，凭签名取到的文件不缓存。
     const cacheable = !enforced || verdict === "allow-public";
     const response = await serveFromBucket(request, env, ctx, { canonical, cacheable, privateContent: enforced && verdict === "allow-signed" });
@@ -270,6 +333,14 @@ export async function handleRequest(request, env, ctx, { now = () => Date.now() 
   } catch (error) {
     return textResponse(request, 500, "资源域名门卫处理请求时出错。", "error");
   }
+}
+
+/**
+ * 处理一个请求：按请求的来源决定要不要带允许跨域读取的头。
+ * 头是取到文件之后才加的，缓存里存的副本不带它，所以命中缓存和没命中都按当次请求的来源回答。
+ */
+export async function handleRequest(request, env, ctx, deps = {}) {
+  return withCors(await handleGateRequest(request, env, ctx, deps), allowedOrigin(request, env));
 }
 
 export default {

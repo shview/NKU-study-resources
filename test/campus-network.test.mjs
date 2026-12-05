@@ -11,10 +11,12 @@ import { clientIp } from "../server/client-identity.mjs";
 import {
   CAMPUS_CIDR_LIMIT,
   CAMPUS_NETWORK_FILENAME,
+  CAMPUS_TITLE_LIMIT,
   CampusNetworkConfigError,
   CampusNetworkSettingsError,
   CampusNetworkStore,
   DEFAULT_CAMPUS_NETWORK_MESSAGE,
+  DEFAULT_CAMPUS_NETWORK_TITLE,
   DOWNLOAD_URL_TTL_SECONDS,
   createCampusNetworkRuntime,
   defaultCampusNetworkSettings,
@@ -266,7 +268,7 @@ test("非法 CIDR 与无法识别的 IP 一律不命中", () => {
 
 test("缺省设置为 off，等价于文件不存在", () => {
   assert.deepEqual(defaultCampusNetworkSettings(), {
-    version: 1, enabled: false, mode: "off", cidrs: [], message: DEFAULT_CAMPUS_NETWORK_MESSAGE, updated: "",
+    version: 1, enabled: false, mode: "off", cidrs: [], title: DEFAULT_CAMPUS_NETWORK_TITLE, message: DEFAULT_CAMPUS_NETWORK_MESSAGE, updated: "",
   });
   assert.equal(defaultCampusNetworkSettings().cidrs.length, 0, "IP 段初始为空，待校园网出口 IP 实测后填写");
   assert.equal(isCampusIp(CAMPUS_IP, defaultCampusNetworkSettings()), false);
@@ -277,9 +279,10 @@ test("normalizeCampusNetworkSettings 规范化 mode、cidrs 与文案", () => {
     mode: "enforced",
     cidrs: ["10.0.0.1", "10.0.0.1/32", "", "  2001:0DB8::/32 ", "::ffff:10.0.0.1"],
     message: "  请连接\n校园网\t后下载  ",
+    title: "  仅 校园网\n可以下载  ",
   }, { updated: "2026-12-03T00:00:00.000Z" });
   assert.deepEqual(settings, {
-    version: 1, enabled: true, mode: "enforced", cidrs: ["10.0.0.1", "2001:db8::/32"], message: "请连接 校园网 后下载", updated: "2026-12-03T00:00:00.000Z",
+    version: 1, enabled: true, mode: "enforced", cidrs: ["10.0.0.1", "2001:db8::/32"], title: "仅 校园网 可以下载", message: "请连接 校园网 后下载", updated: "2026-12-03T00:00:00.000Z",
   });
   assert.ok(Object.isFrozen(settings) && Object.isFrozen(settings.cidrs));
 
@@ -287,6 +290,10 @@ test("normalizeCampusNetworkSettings 规范化 mode、cidrs 与文案", () => {
   assert.equal(normalizeCampusNetworkSettings({ enabled: false }).mode, "off");
   assert.equal(normalizeCampusNetworkSettings({ message: "   " }).message, DEFAULT_CAMPUS_NETWORK_MESSAGE, "空文案回退默认值");
   assert.equal(normalizeCampusNetworkSettings({ message: "字".repeat(500) }).message.length, 200);
+  // 提示标题：旧配置文件里没有这一项，或留空，都用默认标题。
+  assert.equal(normalizeCampusNetworkSettings({}).title, DEFAULT_CAMPUS_NETWORK_TITLE, "旧配置没有 title 时用默认标题");
+  assert.equal(normalizeCampusNetworkSettings({ title: "   " }).title, DEFAULT_CAMPUS_NETWORK_TITLE, "空标题回退默认值");
+  assert.equal(normalizeCampusNetworkSettings({ title: "字".repeat(100) }).title.length, CAMPUS_TITLE_LIMIT);
 });
 
 test("非法设置在写入前被拒绝", () => {
@@ -300,6 +307,7 @@ test("非法设置在写入前被拒绝", () => {
   rejected({ cidrs: [42] }, /第 1 个 IP 段必须是字符串/);
   rejected({ cidrs: ["202.113.0.0/16", "10.1.2.3/8"] }, /第 2 个 IP 段无效/);
   rejected({ message: 123 }, /提示文案必须是字符串/);
+  rejected({ title: 123 }, /提示标题必须是字符串/);
   rejected({ version: 2 }, /不支持的配置版本/);
   // 空白条目视为管理页里的空行，直接忽略。
   assert.deepEqual(normalizeCampusNetworkSettings({ cidrs: ["", "   ", "10.0.0.0/8"] }).cidrs, ["10.0.0.0/8"]);
@@ -627,7 +635,7 @@ test("运行时：access 如实返回 campus 判定，downloadUrl 按 off / enfo
   assert.deepEqual(await off.campusNetwork.downloadUrl({ ip: OFF_CAMPUS_IP, target }), { url: FILE_A_URL, unrestricted: true }, "off 模式与今天完全等价");
 
   await off.save({ mode: "enforced", message: "请连接校园网后下载" });
-  assert.deepEqual(await off.campusNetwork.access(OFF_CAMPUS_IP), { campus: false, mode: "enforced", ip: OFF_CAMPUS_IP, message: "请连接校园网后下载" });
+  assert.deepEqual(await off.campusNetwork.access(OFF_CAMPUS_IP), { campus: false, mode: "enforced", ip: OFF_CAMPUS_IP, title: DEFAULT_CAMPUS_NETWORK_TITLE, message: "请连接校园网后下载" });
   await assert.rejects(off.campusNetwork.downloadUrl({ ip: OFF_CAMPUS_IP, target }), (error) => error.statusCode === 403 && error.code === "CAMPUS_NETWORK_REQUIRED" && error.message === "请连接校园网后下载");
   await assert.rejects(off.campusNetwork.downloadUrl({ ip: "unknown", target }), (error) => error.code === "CAMPUS_NETWORK_REQUIRED");
   assert.deepEqual(await off.campusNetwork.downloadUrl({ ip: CAMPUS_IP, target }), { url: FILE_A_URL, unenforced: true }, "未启用私密下载：演示模式回退公开直链");
@@ -889,7 +897,7 @@ test("路由：GET /api/v1/network/access 在 off 与 enforced 下都如实返�
 
   await save({ mode: "enforced", message: "请在校园网内下载课程资料" });
   const enforced = await invoke(handler, "GET", "/api/v1/network/access", { remoteAddress: OFF_CAMPUS_IP });
-  assert.deepEqual(JSON.parse(enforced.body), { code: 0, data: { campus: false, mode: "enforced", ip: OFF_CAMPUS_IP, message: "请在校园网内下载课程资料" } });
+  assert.deepEqual(JSON.parse(enforced.body), { code: 0, data: { campus: false, mode: "enforced", ip: OFF_CAMPUS_IP, title: DEFAULT_CAMPUS_NETWORK_TITLE, message: "请在校园网内下载课程资料" } });
   assert.equal("message" in JSON.parse((await invoke(handler, "GET", "/api/v1/network/access", { remoteAddress: CAMPUS_IP })).body).data, true, "enforced 模式下校园网 IP 也返回文案");
 });
 

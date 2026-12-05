@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import test from "node:test";
 import worker, {
+  DEFAULT_CORS_ORIGINS,
   DEFAULT_MAX_TTL_SECONDS,
+  DEFAULT_PRIVATE_PREFIXES,
   GATE_HEADER,
   canonicalizePath,
   handleRequest,
+  parseCorsOrigins,
   parseMaxTtl,
   parseMode,
   parsePrefixes,
@@ -22,6 +25,8 @@ const ETAG = "0123456789abcdef0123456789abcdef";
 const COURSE_KEY = "resources/答案/3.10电磁.pptx";
 const COURSE_PATH = "/resources/%E7%AD%94%E6%A1%88/3.10%E7%94%B5%E7%A3%81.pptx";
 const COURSE_BODY = "0123456789ABCDEFGHIJ";
+/** 课程页所在的来源；「打包下载选中」在浏览器里从这个来源跨域读取课程文件。 */
+const SITE = "https://nkustudy.top";
 
 /** 独立计算签名：HMAC-SHA256(密钥, "v1\n<编码后的路径>\n<过期时间>") 的十六进制。 */
 function signatureFor(path, expires, secret = SECRET) {
@@ -126,7 +131,9 @@ function catalog() {
     [COURSE_KEY]: { body: bytes(COURSE_BODY), contentType: "application/vnd.openxmlformats-officedocument.presentationml.presentation" },
     "resources/gone.pdf": null,
     "backups/2026.zip": { body: bytes("BACKUP"), contentType: "application/zip" },
+    "backups/site-data/2026-07-14/server-config.json": { body: bytes("{\"private\":true}"), contentType: "application/json" },
     "temp/placeholder": { body: bytes(""), contentType: "application/octet-stream" },
+    "other/file.pdf": { body: bytes("OTHER"), contentType: "application/pdf" },
   };
 }
 
@@ -154,6 +161,7 @@ test("解析配置：模式、名单与有效期上限回落到文档里的默�
   assert.deepEqual(parsePrefixes(undefined, ["a/"]), ["a/"]);
   assert.deepEqual(parsePrefixes("  ", ["a/"]), ["a/"]);
   assert.deepEqual(parsePrefixes("static, /media ,files", []), ["static/", "media/", "files/"]);
+  assert.deepEqual(DEFAULT_PRIVATE_PREFIXES, ["backups/", "temp/"]);
   assert.equal(parseMaxTtl(undefined), DEFAULT_MAX_TTL_SECONDS);
   assert.equal(parseMaxTtl("120"), 120);
   assert.equal(parseMaxTtl("0"), 0);
@@ -293,19 +301,44 @@ test("强制模式：课程文件必须带服务器签发的有效链接，取�
 
 test("强制模式：名单之外的路径一律 404，即使带着为它专门算出来的签名", async () => {
   const bucket = fakeBucket(catalog());
-  for (const path of ["/backups/2026.zip", "/temp/placeholder", "/", "/other/file.pdf", "/resources/", "/resources/../backups/2026.zip", "/resources/%E4%BD.pdf", "/backups/x?nk_exp=1&nk_sig=abc"]) {
+  for (const path of ["/", "/other/file.pdf", "/resources/", "/resources/%E4%BD.pdf", "/other/x?nk_exp=1&nk_sig=abc"]) {
     const response = await call(path, { bucket });
     assert.equal(response.status, 404, path);
     assert.equal(response.headers.get(GATE_HEADER), "enforce:block", path);
-    assert.doesNotMatch(await response.text(), /BACKUP/, path);
+    assert.doesNotMatch(await response.text(), /OTHER/, path);
   }
-  const forged = `/backups/2026.zip?nk_exp=${NOW_SECONDS + 300}&nk_sig=${signatureFor("/backups/2026.zip", NOW_SECONDS + 300)}`;
+  const forged = `/other/file.pdf?nk_exp=${NOW_SECONDS + 300}&nk_sig=${signatureFor("/other/file.pdf", NOW_SECONDS + 300)}`;
   assert.equal((await call(forged, { bucket })).status, 404, "签名目录之外的路径即使签名对也不放行");
   assert.equal(bucket.calls.length, 0, "名单之外不碰存储桶");
 
-  const head = await call("/backups/2026.zip", { method: "HEAD", bucket });
+  const head = await call("/other/file.pdf", { method: "HEAD", bucket });
   assert.equal(head.status, 404);
   assert.equal(await head.text(), "");
+});
+
+test("私有目录：backups/、temp/ 两种模式下都回 404，不碰存储桶、不写缓存；带签名或换了编码也一样", async () => {
+  const cache = fakeCache();
+  const bucket = fakeBucket(catalog());
+  const forged = `/backups/2026.zip?nk_exp=${NOW_SECONDS + 300}&nk_sig=${signatureFor("/backups/2026.zip", NOW_SECONDS + 300)}`;
+  for (const mode of ["observe", "enforce"]) {
+    for (const path of ["/backups/2026.zip", "/backups/site-data/2026-07-14/server-config.json", "/temp/placeholder", forged, "/%62ackups/2026.zip"]) {
+      const response = await call(path, { mode, bucket, cache });
+      assert.equal(response.status, 404, `${mode} ${path}`);
+      assert.equal(response.headers.get(GATE_HEADER), "deny:private", `${mode} ${path}`);
+      assert.equal(await response.text(), "Not found.", `${mode} ${path}`);
+    }
+    const head = await call("/backups/2026.zip", { mode, method: "HEAD", bucket, cache });
+    assert.equal(head.status, 404, mode);
+    assert.equal(head.headers.get(GATE_HEADER), "deny:private", mode);
+    assert.equal(await head.text(), "", mode);
+  }
+  assert.equal(bucket.calls.length, 0, "私有目录不碰存储桶");
+  assert.equal(cache.store.size, 0, "私有目录不写缓存");
+
+  // 对象名区分大小写：换个大小写不在私有名单里，但桶里也没有这样的对象，照样取不到备份。
+  const otherCase = await call("/Backups/2026.zip", { mode: "observe", bucket, cache });
+  assert.equal(otherCase.status, 404);
+  assert.doesNotMatch(await otherCase.text(), /BACKUP/);
 });
 
 test("强制模式：断点续传与条件请求交给 R2 处理，行为与 R2 自定义域一致", async () => {
@@ -368,7 +401,7 @@ test("强制模式：公开目录走 Cloudflare 缓存，凭签名取到的文�
   assert.equal(bucket.calls.length, before + 3, "条件请求不经过缓存");
 });
 
-test("观测模式：所有请求照常放行并缓存，只在响应头里标出强制模式下的结果", async () => {
+test("观测模式：除私有目录外的请求照常放行并缓存，只在响应头里标出强制模式下的结果", async () => {
   const cache = fakeCache();
   const bucket = fakeBucket(catalog());
   const unsigned = await call(COURSE_PATH, { mode: "observe", bucket, cache });
@@ -377,9 +410,11 @@ test("观测模式：所有请求照常放行并缓存，只在响应头里标�
   assert.equal(unsigned.headers.get(GATE_HEADER), "observe:would-block");
   assert.equal(unsigned.headers.get("cache-control"), "max-age=14400", "观测模式下沿用原来的缓存设置");
 
-  const backup = await call("/backups/2026.zip", { mode: "observe", bucket, cache });
-  assert.equal(await backup.text(), "BACKUP");
-  assert.equal(backup.headers.get(GATE_HEADER), "observe:would-block");
+  // backups/、temp/ 是私有目录，观测模式下也不放行（见「私有目录」）；名单之外的其它路径才照常交给 R2。
+  const outside = await call("/other/file.pdf", { mode: "observe", bucket, cache });
+  assert.equal(outside.status, 200);
+  assert.equal(await outside.text(), "OTHER");
+  assert.equal(outside.headers.get(GATE_HEADER), "observe:would-block");
 
   const signed = await call(linkFor(COURSE_KEY), { mode: "observe", bucket, cache });
   assert.equal(signed.status, 200);
@@ -389,7 +424,7 @@ test("观测模式：所有请求照常放行并缓存，只在响应头里标�
   const image = await call("/content/about/a.png", { mode: "observe", bucket, cache });
   assert.equal(image.headers.get(GATE_HEADER), "observe:allow-public");
   assert.equal(image.headers.get("cache-control"), "public, max-age=604800");
-  assert.deepEqual([...cache.store.keys()].sort(), [`${ORIGIN}/backups/2026.zip`, `${ORIGIN}/content/about/a.png`, `${ORIGIN}${COURSE_PATH}`].sort(), "每个文件一份缓存，同一文件的带签名与不带签名请求共用");
+  assert.deepEqual([...cache.store.keys()].sort(), [`${ORIGIN}/other/file.pdf`, `${ORIGIN}/content/about/a.png`, `${ORIGIN}${COURSE_PATH}`].sort(), "每个文件一份缓存，同一文件的带签名与不带签名请求共用");
 
   assert.equal((await call("/content/about/missing.png", { mode: "observe", bucket, cache })).status, 404);
   assert.equal((await call("/resources/%E4%BD.pdf", { mode: "observe", bucket, cache })).status, 404);
@@ -413,6 +448,118 @@ test("名单可以用环境变量改写", async () => {
   assert.equal((await call("/static/logo.svg", { bucket, env })).status, 200);
   assert.equal((await call("/avatars/0123456789abcdef0123.jpg", { bucket, env })).status, 404, "没列进名单的目录不再公开");
   assert.equal((await call(linkFor(COURSE_KEY), { bucket, env })).status, 200);
+});
+
+test("私有名单可以用 GATE_PRIVATE_PREFIXES 改写，并且优先于公开名单", async () => {
+  const bucket = fakeBucket({ ...catalog(), "private-files/a.txt": { body: bytes("PRIVATE"), contentType: "text/plain" } });
+  const env = { GATE_PRIVATE_PREFIXES: "private-files" };
+  const both = await call("/private-files/a.txt", { mode: "observe", bucket, env: { ...env, GATE_PUBLIC_PREFIXES: "private-files" } });
+  assert.equal(both.status, 404, "同时列进公开名单也不放行");
+  assert.equal(both.headers.get(GATE_HEADER), "deny:private");
+  assert.equal(bucket.calls.length, 0);
+
+  const rewritten = await call("/backups/2026.zip", { mode: "observe", bucket, env });
+  assert.equal(rewritten.status, 200);
+  assert.equal(rewritten.headers.get(GATE_HEADER), "observe:would-block", "改写后默认的私有目录回到名单之外的待遇");
+});
+
+test("跨域：站点来源的响应带允许跨域读取的头，其它来源和不带来源的请求不带；全部带 Vary: Origin", async () => {
+  const bucket = fakeBucket(catalog());
+  const page = await call(COURSE_PATH, { mode: "observe", bucket, headers: { Origin: SITE } });
+  assert.equal(page.status, 200);
+  assert.equal(await page.text(), COURSE_BODY);
+  assert.equal(page.headers.get("access-control-allow-origin"), SITE, "课程页「打包下载选中」靠这一行读取文件");
+  assert.equal(page.headers.get("vary"), "Origin");
+  assert.equal(page.headers.get("access-control-allow-credentials"), null, "页面读取时不带凭据，不需要这一项");
+
+  const preview = await call("/content/about/a.png", { mode: "observe", bucket, headers: { Origin: "https://new.nkustudy.top" } });
+  assert.equal(preview.headers.get("access-control-allow-origin"), "https://new.nkustudy.top");
+
+  const others = { "别的站点": "https://example.com", "伪装成子域名": "https://nkustudy.top.example.com", "只有域名": "nkustudy.top" };
+  for (const [label, origin] of Object.entries(others)) {
+    const response = await call(COURSE_PATH, { mode: "observe", bucket, headers: { Origin: origin } });
+    assert.equal(response.status, 200, label);
+    assert.equal(await response.text(), COURSE_BODY, label);
+    assert.equal(response.headers.get("access-control-allow-origin"), null, label);
+    assert.equal(response.headers.get("vary"), "Origin", label);
+  }
+  const anonymous = await call(COURSE_PATH, { mode: "observe", bucket });
+  assert.equal(anonymous.headers.get("access-control-allow-origin"), null, "不带来源的请求");
+  assert.equal(anonymous.headers.get("vary"), "Origin", "不带来源的请求");
+});
+
+test("跨域：名单内来源的预检回 204 并说明允许的方法与请求头；其它来源和其它方法照旧 405，都不碰存储桶", async () => {
+  const bucket = fakeBucket(catalog());
+  const preflight = await call(COURSE_PATH, {
+    mode: "observe",
+    method: "OPTIONS",
+    bucket,
+    headers: { Origin: SITE, "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "range" },
+  });
+  assert.equal(preflight.status, 204);
+  assert.equal(await preflight.text(), "");
+  assert.equal(preflight.headers.get("access-control-allow-origin"), SITE);
+  assert.equal(preflight.headers.get("access-control-allow-methods"), "GET, HEAD, OPTIONS");
+  assert.equal(preflight.headers.get("access-control-allow-headers"), "range");
+  assert.equal(preflight.headers.get("access-control-max-age"), "86400");
+  assert.equal(preflight.headers.get("cache-control"), "no-store");
+
+  const stranger = await call(COURSE_PATH, { mode: "observe", method: "OPTIONS", bucket, headers: { Origin: "https://example.com", "Access-Control-Request-Method": "GET" } });
+  assert.equal(stranger.status, 405);
+  assert.equal(stranger.headers.get("access-control-allow-origin"), null);
+  assert.equal(stranger.headers.get(GATE_HEADER), "method");
+
+  const sitePost = await call(COURSE_PATH, { mode: "observe", method: "POST", bucket, headers: { Origin: SITE } });
+  assert.equal(sitePost.status, 405, "名单内来源也不代表能写入");
+  assert.equal(sitePost.headers.get("access-control-allow-origin"), SITE, "拒绝的响应同样让站点脚本读到状态");
+  assert.equal(bucket.calls.length, 0, "预检和被拒绝的方法都不碰存储桶");
+});
+
+test("跨域：错误响应也带跨域头，页面脚本才读得到失败原因；命中缓存、304、HEAD 同样带，缓存里的副本不带", async () => {
+  const cache = fakeCache();
+  const bucket = fakeBucket(catalog());
+  const blocked = await call(COURSE_PATH, { bucket, headers: { Origin: SITE } });
+  assert.equal(blocked.status, 403);
+  assert.equal(blocked.headers.get("access-control-allow-origin"), SITE, "否则页面脚本只能看到 Failed to fetch");
+  assert.equal((await call("/backups/2026.zip", { bucket, headers: { Origin: SITE } })).headers.get("access-control-allow-origin"), SITE);
+  const broken = await handleRequest(
+    new Request(`${ORIGIN}/content/about/a.png`, { headers: { Origin: SITE } }),
+    { GATE_SECRET: SECRET, GATE_MODE: "enforce" },
+    {},
+    { now: () => NOW_SECONDS },
+  );
+  assert.equal(broken.status, 500);
+  assert.equal(broken.headers.get("access-control-allow-origin"), SITE, "配置不完整的说明也让站点读得到");
+
+  await call("/content/about/a.png", { bucket, cache });
+  const stored = cache.store.values().next().value;
+  assert.equal(stored.headers.get("access-control-allow-origin"), null, "缓存里的副本不带跨域头");
+  assert.equal(stored.headers.get("vary"), null);
+  const hit = await call("/content/about/a.png?v=5", { bucket, cache, headers: { Origin: SITE } });
+  assert.equal(hit.status, 200);
+  assert.equal(hit.headers.get("access-control-allow-origin"), SITE, "命中缓存也按当次请求的来源回答");
+  assert.equal((await call("/content/about/a.png?v=6", { bucket, cache })).headers.get("access-control-allow-origin"), null);
+  assert.equal(bucket.calls.length, 1, "这几次都来自缓存");
+
+  const notModified = await call("/content/about/a.png", { bucket, cache, headers: { Origin: SITE, "If-None-Match": `"${ETAG}"` } });
+  assert.equal(notModified.status, 304);
+  assert.equal(notModified.headers.get("access-control-allow-origin"), SITE);
+  const head = await call(linkFor(COURSE_KEY), { bucket, method: "HEAD", headers: { Origin: SITE } });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get("access-control-allow-origin"), SITE);
+});
+
+test("跨域：名单可以用 GATE_CORS_ORIGINS 改写（完整来源，忽略大小写与末尾斜杠）", async () => {
+  const bucket = fakeBucket(catalog());
+  const env = { GATE_CORS_ORIGINS: "https://demo.example/, https://nkustudy.top" };
+  const headerFor = (origin, extra = {}) => call("/guide-sources/rules.pdf", { bucket, env: { ...env, ...extra }, headers: { Origin: origin } }).then((response) => response.headers.get("access-control-allow-origin"));
+  assert.equal(await headerFor("https://demo.example"), "https://demo.example");
+  assert.equal(await headerFor("HTTPS://NKUSTUDY.TOP"), "https://nkustudy.top");
+  assert.equal(await headerFor("https://new.nkustudy.top"), null, "改写后默认名单不再生效");
+  assert.equal(await headerFor("https://new.nkustudy.top", { GATE_CORS_ORIGINS: "  " }), "https://new.nkustudy.top", "留空回落到默认名单");
+  assert.equal(await headerFor(SITE, { GATE_CORS_ORIGINS: " , " }), null, "只写了分隔符就是谁都不允许，与目录名单的写法一致");
+  assert.deepEqual(parseCorsOrigins("https://a.top, https://a.top/, https://b.top/"), ["https://a.top", "https://b.top"]);
+  assert.deepEqual(parseCorsOrigins(undefined), DEFAULT_CORS_ORIGINS);
 });
 
 test("默认导出就是处理函数", async () => {

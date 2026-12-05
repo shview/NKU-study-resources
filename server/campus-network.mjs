@@ -26,6 +26,9 @@ export const DOWNLOAD_URL_TTL_SECONDS = 600;
 export const CAMPUS_CIDR_LIMIT = 64;
 export const CAMPUS_MESSAGE_LIMIT = 200;
 export const DEFAULT_CAMPUS_NETWORK_MESSAGE = "文件下载仅限校园网环境，请连接校园网后再试。";
+/** 提示标题：小程序弹窗的标题，与正文一样由后台配置；留空用默认值。 */
+export const CAMPUS_TITLE_LIMIT = 40;
+export const DEFAULT_CAMPUS_NETWORK_TITLE = "仅校园网可以下载";
 
 const IPV4_BITS = 32;
 const IPV6_BITS = 128;
@@ -161,11 +164,21 @@ export class CampusNetworkSettingsError extends Error {
   }
 }
 
+/** 提示文字统一成单行：去掉控制字符、合并空白、截断到上限。 */
+function singleLine(value, limit) {
+  return value.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, limit);
+}
+
 function normalizeMessage(value) {
   if (value === undefined || value === null) return DEFAULT_CAMPUS_NETWORK_MESSAGE;
   if (typeof value !== "string") throw new CampusNetworkSettingsError("提示文案必须是字符串。", "message");
-  const text = value.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, CAMPUS_MESSAGE_LIMIT);
-  return text || DEFAULT_CAMPUS_NETWORK_MESSAGE;
+  return singleLine(value, CAMPUS_MESSAGE_LIMIT) || DEFAULT_CAMPUS_NETWORK_MESSAGE;
+}
+
+function normalizeTitle(value) {
+  if (value === undefined || value === null) return DEFAULT_CAMPUS_NETWORK_TITLE;
+  if (typeof value !== "string") throw new CampusNetworkSettingsError("提示标题必须是字符串。", "title");
+  return singleLine(value, CAMPUS_TITLE_LIMIT) || DEFAULT_CAMPUS_NETWORK_TITLE;
 }
 
 function normalizeCidrs(value) {
@@ -191,9 +204,10 @@ function normalizeCidrs(value) {
 }
 
 /**
- * 把输入归一化为 { version, enabled, mode, cidrs, message, updated }。
+ * 把输入归一化为 { version, enabled, mode, cidrs, title, message, updated }。
  * mode 是权威字段；未提供 mode 时接受布尔 enabled 作为等价写法，两者同时出现且矛盾则拒绝。
  * 非法 CIDR 在这里直接抛错，因此只有完整合法的设置才会落盘。
+ * 旧配置文件里没有 title 时取默认标题；旧版本代码会忽略多出来的 title 字段，回退代码是安全的。
  */
 export function normalizeCampusNetworkSettings(input, { updated } = {}) {
   const source = input && typeof input === "object" && !Array.isArray(input) ? input : {};
@@ -222,6 +236,7 @@ export function normalizeCampusNetworkSettings(input, { updated } = {}) {
     enabled: mode === "enforced",
     mode,
     cidrs,
+    title: normalizeTitle(source.title),
     message: normalizeMessage(source.message),
     updated: typeof updated === "string" ? updated : (typeof source.updated === "string" ? source.updated : ""),
   });
@@ -414,7 +429,7 @@ export class CampusNetworkConfigError extends Error {
 
 /**
  * 公开路由与签名逻辑。store 为 CampusNetworkStore（或同接口对象），env 便于测试注入。
- * - access(ip)：{ campus, mode, ip, message? }
+ * - access(ip)：{ campus, mode, ip, title?, message? }（title 与 message 只在 enforced 模式下返回，是后台配置的提示标题与正文）
  * - downloadUrl({ ip, target })：target 为 { publicUrl, key }（由 PublicApiService.downloadTarget 校验后给出）
  */
 export function createCampusNetworkRuntime({ store, env = process.env, now = () => new Date() } = {}) {
@@ -435,7 +450,7 @@ export function createCampusNetworkRuntime({ store, env = process.env, now = () 
         campus: isCampusIp(ip, settings),
         mode: settings.mode,
         ip: String(ip ?? ""),
-        ...(settings.mode === "enforced" ? { message: settings.message } : {}),
+        ...(settings.mode === "enforced" ? { title: settings.title, message: settings.message } : {}),
       };
     },
     async downloadUrl({ ip, target, now: signedAt = now() } = {}) {
@@ -467,7 +482,7 @@ const lastConfigErrorLog = { message: "", at: 0 };
 
 function pickSettingsFields(source) {
   const input = source && typeof source === "object" && !Array.isArray(source) ? source : {};
-  return Object.fromEntries(["mode", "enabled", "cidrs", "message"].filter((key) => Object.hasOwn(input, key)).map((key) => [key, input[key]]));
+  return Object.fromEntries(["mode", "enabled", "cidrs", "title", "message"].filter((key) => Object.hasOwn(input, key)).map((key) => [key, input[key]]));
 }
 
 /** 把文件内容解析为统一结构：{ settings, revision, error }；settings 为 null 表示配置损坏。 */
@@ -541,7 +556,7 @@ export class CampusNetworkStore {
   }
 
   /**
-   * 保存设置（revision CAS）。input 为 { mode?, enabled?, cidrs?, message? } 中任意字段的补集更新；
+   * 保存设置（revision CAS）。input 为 { mode?, enabled?, cidrs?, title?, message? } 中任意字段的补集更新；
    * expectedRevision 必须等于当前 revision，否则抛出 ManifestConflictError（409）。
    */
   async update(input, { expectedRevision } = {}) {
@@ -614,7 +629,7 @@ function adminView(document, env) {
 /**
  * 管理接口的读写逻辑，返回 { status, body }；admin-server 只负责登录鉴权、权限点、请求体读取与审计。
  * - GET：{ ok, data, revision, privateDownloads, unenforced?, warnings, configError? }
- * - PUT：body 为 { data?: { mode?, enabled?, cidrs?, message? }, expectedRevision }，成功返回与 GET 相同结构。
+   * - PUT：body 为 { data?: { mode?, enabled?, cidrs?, title?, message? }, expectedRevision }，成功返回与 GET 相同结构。
  */
 export async function handleCampusNetworkAdmin({ store, method, body, env = process.env } = {}) {
   if (!store || typeof store.readDocument !== "function") throw new Error("Campus network admin requires a settings store.");

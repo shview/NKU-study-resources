@@ -333,10 +333,10 @@ test("the campus network panel is a campus-network-managed tab linked to the net
 test("campus network settings save sends the loaded revision and only the editable fields", async () => {
   const calls = [];
   const renders = [];
-  const stored = { mode: "enforced", cidrs: ["221.238.245.0/25"], message: "仅校园网", updated: "2026-12-03T00:00:00.000Z" };
+  const stored = { mode: "enforced", cidrs: ["221.238.245.0/25"], title: "仅校园网可下", message: "仅校园网", updated: "2026-12-03T00:00:00.000Z" };
   const context = harness(new SyntheticElement(), executableStatements(["campusNetworkDraftFrom", "saveCampusNetworkAdmin"]), {
-    campusNetworkView: { ok: true, data: { mode: "off", cidrs: [], message: "" }, revision: "rev-1", privateDownloads: { ready: false, reason: "R2_PRIVATE_DOWNLOADS_NOT_ENABLED" }, warnings: [] },
-    campusNetworkDraft: { mode: "enforced", cidrs: ["221.238.245.0/25", "", "221.238.245.0/25"], message: "仅校园网" },
+    campusNetworkView: { ok: true, data: { mode: "off", cidrs: [], title: "", message: "" }, revision: "rev-1", privateDownloads: { ready: false, reason: "R2_PRIVATE_DOWNLOADS_NOT_ENABLED" }, warnings: [] },
+    campusNetworkDraft: { mode: "enforced", cidrs: ["221.238.245.0/25", "", "221.238.245.0/25"], title: "仅校园网可下", message: "仅校园网" },
     // 空行与重复网段原样交给服务端归一化，页面不做静默改写。
     renderCampusNetworkAdmin: () => renders.push(1),
     api: async (path, options) => { calls.push({ path, options }); return { ok: true, data: stored, revision: "rev-2", privateDownloads: { ready: false, reason: "R2_PRIVATE_DOWNLOADS_NOT_ENABLED" }, unenforced: true, warnings: ["demo"] }; },
@@ -346,11 +346,11 @@ test("campus network settings save sends the loaded revision and only the editab
   assert.equal(calls[0].path, "/campus-network");
   assert.equal(calls[0].options.method, "PUT");
   assert.deepEqual(JSON.parse(calls[0].options.body), {
-    data: { mode: "enforced", cidrs: ["221.238.245.0/25", "", "221.238.245.0/25"], message: "仅校园网" },
+    data: { mode: "enforced", cidrs: ["221.238.245.0/25", "", "221.238.245.0/25"], title: "仅校园网可下", message: "仅校园网" },
     expectedRevision: "rev-1",
   });
   assert.equal(context.campusNetworkView.revision, "rev-2", "the next save must use the revision returned by the server");
-  assert.deepEqual({ ...context.campusNetworkDraft, cidrs: Array.from(context.campusNetworkDraft.cidrs) }, { mode: "enforced", cidrs: ["221.238.245.0/25"], message: "仅校园网" });
+  assert.deepEqual({ ...context.campusNetworkDraft, cidrs: Array.from(context.campusNetworkDraft.cidrs) }, { mode: "enforced", cidrs: ["221.238.245.0/25"], title: "仅校园网可下", message: "仅校园网" });
   assert.equal(renders.length, 1);
 });
 

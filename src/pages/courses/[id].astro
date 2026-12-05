@@ -390,7 +390,12 @@ const description = `${course.title}（${course.term} · ${course.group}）课�
         link.remove();
         downloadSelected.textContent = originalText;
       } catch (error) {
-        alert(`${errorMessage(error, "批量下载失败")}\n\n如果一直失败，需要给 resources.nkustudy.top 配置允许跨域读取的 CORS。`);
+        // 读不到资源域名上的文件时（跨域被拒绝或网络不通），fetch 抛的是 TypeError，浏览器只给得出 Failed to fetch：
+        // 这时告诉同学还能逐个下载，并给维护者留下该查哪里。单个文件的「下载」是普通链接，不经过跨域读取。
+        const unreadable = error instanceof TypeError;
+        alert(errorMessage(error, "批量下载失败") + (unreadable
+          ? "\n\n可以先点每个文件右侧的「下载」逐个下载。\n打包需要浏览器跨域读取 resources.nkustudy.top 上的文件；如果一直失败，需要检查这个域名返回的跨域响应头（CORS）。"
+          : ""));
         downloadSelected.textContent = originalText;
       } finally {
         updateSelectionState();

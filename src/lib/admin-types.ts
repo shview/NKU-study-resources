@@ -88,7 +88,7 @@ export type BackupDocument = {
 /** 校园网下载限制设置：mode 为权威字段（off / enforced），enabled 恒等于 mode === "enforced" */
 export type CampusNetworkDocument = {
   version?: number; enabled?: boolean; mode?: string;
-  cidrs?: string[]; message?: string; updated?: string;
+  cidrs?: string[]; title?: string; message?: string; updated?: string;
 };
 export type AdminAccount = {
   id: number; username: string; permissions: string[]; enabled: boolean;
