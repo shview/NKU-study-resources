@@ -212,7 +212,7 @@ test('snapshot sources, quarantine markers and destination selection are checked
   example.write(marker, 'synthetic incomplete recovery');
   assert.equal(byId(backupPreflight({ env: example.env }), 'data.quarantine').code, 'RESTORE_QUARANTINE_PRESENT');
   fs.unlinkSync(marker);
-  for (const invalid of [{ r2DataBackup: 'false' }, { destinations: [null] }]) {
+  for (const invalid of [{ r2DataBackup: 'false' }, { keepLocalCopy: 'false' }, { destinations: [null] }]) {
     example.write(example.settingsPath, { ...example.settings, ...invalid });
     assert.equal(byId(backupPreflight({ env: example.env }), 'destination.selection').code, 'SETTINGS_INVALID');
   }

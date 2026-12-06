@@ -1144,7 +1144,7 @@ GET 返回 `{ok:true,data}`，POST 接收 `{data}` 并返回 `{ok:true,data}`；
 
 查询参数 `scope` 默认 `all`，允许 `all`、`manifest`、`reviews`、`feedback`、`pages`、`stats`、`config`。未知值返回 `400`。
 
-`all` 必须先设置至少16位备份加密口令；缺口令返回503。成功返回 `runtime-*.json.enc`，含SQLite全部表及已提交WAL内容、所有现有运行JSON、补写队列、本地日志归档和必要秘密配置的加密快照。加密包包括恢复需要的账户密码哈希及服务配置秘密，应按私密数据保管；口令不能与文件一起公开。文件哈希、SQLite完整性和表数量已经读回校验。课程资源/头像等R2对象字节不在此运行包中。缺必要文件、存储或校验失败不会给出成功下载。
+`all` 必须先设置至少16位备份加密口令；缺口令返回503。成功返回 `runtime-*.json.enc`，含SQLite全部表及已提交WAL内容、所有现有运行JSON、补写队列、本地日志归档和必要秘密配置的加密快照。加密包包括恢复需要的账户密码哈希及服务配置秘密，应按私密数据保管；口令不能与文件一起公开。文件哈希、SQLite完整性和表数量已经读回校验。课程资源/头像等R2对象字节不在此运行包中。缺必要文件、存储或校验失败不会给出成功下载。下载时是否在服务器本地留一份，与备份任务用同一个设置（`keepLocalCopy`，见下）；不留时文件只在内存里生成。
 
 S5 已绑定注销账本时，完整备份含 `deletionLedgerHead` 水位，不包含独立权威账本；缺账本或谱系不一致拒绝打包。历史包不逐份改写。恢复到全新私密目录后保持隔离、撤销会话，须依据独立保存的最新账本重放并核对，不能用备份内水位证明外部最新性或直接启用旧账号。旧包缺历史水位、远端头像及缓存事项不能自动判通过。
 
@@ -1165,7 +1165,7 @@ GET 返回 `{ok:true,data}`。公开设置字段：
   "autoEnabled": true,
   "dailyTime": "03:20",
   "r2DataBackup": true,
-  "r2BackupPrefix": "backups/site-data",
+  "keepLocalCopy": true,
   "webdavEnabled": false,
   "includeSiteData": true,
   "includeServerConfig": true,
@@ -1177,19 +1177,32 @@ GET 返回 `{ok:true,data}`。公开设置字段：
 }
 ```
 
-POST 接收 `{data}`。新设置的非空加密口令少于16位返回400；完整备份总含站点数据与必要配置，原`includeSiteData/includeServerConfig/r2BackupPrefix`兼容保留但不再允许拆分完整包或指定公开桶前缀。destination 可附带只写字段 `password`、`clearPassword`；顶层可附带 `encryptionPassword`、`clearEncryptionPassword`。密码存入独立的服务器 secret 文件，响应只返回 `*Configured` 布尔值。不要记录或回显密码。成功 `{ok:true,data}`；此接口当前没有 revision/CAS，但服务器串行保存设置。
+POST 接收 `{data}`。新设置的非空加密口令少于16位返回400；完整备份总含站点数据与必要配置，`includeSiteData/includeServerConfig` 兼容保留但不再允许拆分完整包。`keepLocalCopy`（默认 `true`）决定站点数据备份是否在服务器本地留一份，含义见 `POST /admin-api/backup-run`；旧文件里的 `r2BackupPrefix` 已无用途，读取时忽略、保存时丢弃。destination 可附带只写字段 `password`、`clearPassword`；顶层可附带 `encryptionPassword`、`clearEncryptionPassword`。密码存入独立的服务器 secret 文件，响应只返回 `*Configured` 布尔值。不要记录或回显密码。成功 `{ok:true,data}`；此接口当前没有 revision/CAS，但服务器串行保存设置。
 
 2026-10-02后续修复：普通设置按允许字段读写；旧文件里的顶层口令、客户端状态标志及destination密码/清除指令不会被读回或作为新输入复用。正常保存会清除普通设置中的旧副本，留空口令保留私密文件里的现有值。此约束在477b191中实现不完整：顶层输入整体写入普通JSON并可能由接口回传，不能以页面密码框为空推断接口不含口令。新修复需部署后生效，不会轮换现有口令或重写历史备份。
 
 ### `POST /admin-api/backup-test-webdav`
 
-请求 `{destination:{id?,url,username?,password?}}`。服务器对目标根目录执行 15 秒超时的 `PROPFIND`，若返回 405 则改用 `HEAD`；200/207视为成功，跳转拒绝跟随以避免把凭据转送至其他地址。响应 `{ok,status,statusText,message}`，当 `ok:false` 时 HTTP 为 `400`。缺 URL 或网络异常由统一错误处理返回 `500`。
+请求 `{destination:{id?,url,username?,password?}}`。服务器对目标根目录执行 15 秒超时的 `PROPFIND`，若返回 405 则改用 `HEAD`；200/207视为成功，跳转拒绝跟随以避免把凭据转送至其他地址。响应 `{ok,status,statusText,message}`，当 `ok:false` 时 HTTP 为 `400`。地址缺失、连不上或超时同样返回 `400` 与原因，不算服务器错误。（连接测试拒绝跳转；备份任务里上传后的读回会有限制地跟随跳转，见下。）
 
 ### `POST /admin-api/backup-run`
 
-正文可为 `{}`。成功返回 `{ok:true,complete:true,manual:true,startedAt,finishedAt,local:{filename,sha256,verified:true},r2:[],webdav:[],errors:[]}`。启用的远端每个必须上传后GET读回并匹配SHA256；WebDAV报告含`id,verified`，可选课程文件另列`courseFiles.verified`计数。任一目标失败返回409和`ok:false,complete:false,error,errors`，已验证的本地副本保留。已有任务运行时409。
+正文可为 `{}` 或 `{parts:{siteData,serverConfig,courseFiles}}`。成功返回 `{ok:true,complete:true,manual:true,startedAt,finishedAt,local,r2:[],webdav:[],errors:[]}`：
 
-R2只允许显式配置的独立私密 `BACKUP_R2_BUCKET`，不得与公开资源桶相同，且维护者须核验后设置 `BACKUP_R2_PRIVATE_CONFIRMED=1`。2026-10-02后续修复使用独立的 `BACKUP_R2_ACCOUNT_ID`、`BACKUP_R2_ACCESS_KEY_ID`、`BACKUP_R2_SECRET_ACCESS_KEY`，不回退到资源客户端或其凭据；Account ID为32位十六进制，对应标准R2端点。缺少配置或上传/读回失败返回`complete:false`，已验证的本地副本保留。自动任务失败一小时后重试。恢复/维护说明见私有仓库。
+- `local`：留在服务器本地的那一份 `{filename,sha256,verified:true}`；按设置没有在本地保留时为 `null`，并带 `localSkipped:true`；因为是异地副本一个都没有通过校验才留下的，带 `retainedBecause:"no off-site copy verified"`。
+- `r2`：每项 `{key,verified,sha256}`；上传或读回失败的项为 `{verified:false}`，原因在 `errors` 里。
+- `webdav`：每项 `{id,verified,courseFiles?}`；`courseFiles` 为 `{total,uploaded,skipped,failed,deferred,abandoned}`。
+- `errors`：让这次备份不算完成的失败——站点数据没有传到某个启用的目的地（上传或读回校验没过）、课程同步本身出错。
+
+每个启用的远端都必须上传后读回并比对 SHA-256。WebDAV 的读回允许跟随跳转：最多 3 次，只跟 https（测试环境的 http 只许同协议），跳到别的源时不带凭据；生产环境不跟随指向内网或本机地址的跳转。传输时限按字节数估算（按 0.2MB/s 的下限留时间，再加 30 秒余量，单次最长 60 分钟），连接连续 60 秒没有数据即判为停顿。
+
+**服务器本地留不留副本**由 `keepLocalCopy` 决定。为 `true`（默认）时每次都在本地落盘。为 `false` 时，站点数据备份只要有一个异地副本读回校验通过就不在本地保留；一个都没有通过（或任务中途出错）时仍然落盘，并把文件名记入 `private-backups/.offline-retained.json`，之后的备份一旦有异地副本通过校验，就删除这份清单里记下的那几份——只删这些，不碰此前的本地备份。下载整体备份（`GET /admin-api/backup`）用同一个设置。
+
+**课程文件同步**（`courseFiles`，仅在 WebDAV 启用时进行）：按对象增量进行，大小与 ETag 都没变的跳过；其余对象从对象存储流式传到 WebDAV、再流式读回比对，整个文件不进内存。每传成功一个就写账本（`course-file-sync.json`），中途中断后下次从账本接着传。单个对象失败不影响其余对象，下次任务会重试；同一个对象连续失败 3 次后不再重试，文件变化后重新计数。一次任务留给课程同步的总时间有限（自动备份 3 小时、手动 30 分钟，在待同步的目的地之间平分），到点没轮到的留到下次。对象级的失败、延后与放弃不计入 `errors`，任务仍然 `complete:true`，只在 `courseFiles` 的计数里体现。
+
+任一目的地失败返回 `409` 和 `ok:false,complete:false,error,errors`。只同步课程文件时 `webdav` 项带 `runtimeSkipped:true`。已有任务运行时返回 `409`。
+
+R2只允许显式配置的独立私密 `BACKUP_R2_BUCKET`，不得与公开资源桶相同，且维护者须核验后设置 `BACKUP_R2_PRIVATE_CONFIRMED=1`。2026-10-02后续修复使用独立的 `BACKUP_R2_ACCOUNT_ID`、`BACKUP_R2_ACCESS_KEY_ID`、`BACKUP_R2_SECRET_ACCESS_KEY`，不回退到资源客户端或其凭据；Account ID为32位十六进制，对应标准R2端点。缺少配置或上传/读回失败时该项为 `verified:false`、任务返回`complete:false`，其余目的地照常进行。自动任务失败后一小时重试，但只在当天第一次失败之后的 5 小时内（出口带宽小的服务器不在白天反复重传）；过了窗口等第二天的计划时间，告警状态保持为故障。恢复/维护说明见私有仓库。
 
 完整任务已运行时，`POST /admin-api/backup-run`返回409和`code:"BACKUP_BUSY"`；一致性快照暂停准入时为503，捕获阶段竞争为409。上述忙碌拒绝不作为运行故障告警，也不清除原有故障。其余完整备份失败会触发下述运行告警；通知发送结果不改变原备份HTTP结果。
 

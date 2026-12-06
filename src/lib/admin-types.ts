@@ -81,6 +81,8 @@ export type WebdavDestination = {
 };
 export type BackupDocument = {
   autoEnabled?: boolean; dailyTime?: string; r2DataBackup?: boolean; webdavEnabled?: boolean;
+  /** 站点数据备份是否在服务器本地留一份；为 false 时，异地副本有读回校验通过的不留，一个都没有通过的仍会落盘 */
+  keepLocalCopy?: boolean;
   includeSiteData?: boolean; includeServerConfig?: boolean;
   includeCourseFiles?: boolean; encryptionPasswordConfigured?: boolean; encryptionPassword?: string;
   destinations?: WebdavDestination[];

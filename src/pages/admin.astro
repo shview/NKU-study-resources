@@ -5482,6 +5482,7 @@ async function loadMpUsersAdmin() {
         checkboxField("备份站点数据（数据库与内容 JSON）", current.includeSiteData !== false, (value) => { current.includeSiteData = value; }),
         checkboxField("包含服务器配置（env/Caddy/服务单元）", current.includeServerConfig !== false, (value) => { current.includeServerConfig = value; }),
         checkboxField("备份到独立私密 R2 存储（需维护者配置）", current.r2DataBackup !== false, (value) => { current.r2DataBackup = value; }),
+        checkboxField("在服务器本地保留副本（不勾选：有异地副本通过读回校验就不保留）", current.keepLocalCopy !== false, (value) => { current.keepLocalCopy = value; }),
         checkboxField("启用 WebDAV 备份", current.webdavEnabled === true, (value) => { current.webdavEnabled = value; }),
         checkboxField("WebDAV 同步课程文件（增量，仅上传有变化的对象）", current.includeCourseFiles !== false, (value) => { current.includeCourseFiles = value; }),
         passwordField("备份加密口令（至少16位）", current.encryptionPasswordConfigured, (value) => { current.encryptionPassword = value; })
@@ -6232,24 +6233,39 @@ async function loadMpUsersAdmin() {
         manualBackupParts.siteData ? "站点数据" : null,
         manualBackupParts.courseFiles ? "课程文件（增量）" : null,
       ].filter(Boolean).join(" + ");
-      if (!confirm("按本次选择立即备份：" + chosen + "（服务器配置仅在站点数据快照内体现）。备份开始时会短暂暂停新请求，课程文件较多时首次可能需要等待，之后仅同步有变化的对象。")) return;
+      if (!confirm("按本次选择立即备份：" + chosen + "（服务器配置仅在站点数据快照内体现）。备份开始时会短暂暂停新请求；课程文件第一次要传的比较久，一次传不完的会在之后的自动备份里接着传。")) return;
       backupAdminStatus.textContent = "备份执行中...";
       try {
         const result = await api("/backup-run", { method: "POST", body: JSON.stringify({ parts: { ...manualBackupParts } }) }) as AdminTypes.AdminActionResponse & {
-          complete?: boolean; local?: { filename: string };
-          webdav?: { verified: boolean; courseFiles?: { total: number; uploaded: number; skipped: number } }[];
+          complete?: boolean; localSkipped?: boolean; offlineRetainedRemoved?: number;
+          local?: { filename: string; retainedBecause?: string };
+          webdav?: { verified: boolean; courseFiles?: { total: number; uploaded: number; skipped: number; failed?: number; deferred?: number; abandoned?: number } }[];
           r2?: { verified: boolean }[];
         };
-        const courseStats = (result.webdav || []).reduce((acc: { uploaded: number; skipped: number; total: number }, item) => {
-          const stats: { total?: number; uploaded?: number; skipped?: number } = item.courseFiles || {};
+        const courseStats = (result.webdav || []).reduce((acc: { uploaded: number; skipped: number; failed: number; deferred: number; abandoned: number; total: number }, item) => {
+          const stats: { total?: number; uploaded?: number; skipped?: number; failed?: number; deferred?: number; abandoned?: number } = item.courseFiles || {};
           acc.uploaded += stats.uploaded || 0;
           acc.skipped += stats.skipped || 0;
+          acc.failed += stats.failed || 0;
+          acc.deferred += stats.deferred || 0;
+          acc.abandoned += stats.abandoned || 0;
           acc.total += stats.total || 0;
           return acc;
-        }, { uploaded: 0, skipped: 0, total: 0 });
+        }, { uploaded: 0, skipped: 0, failed: 0, deferred: 0, abandoned: 0, total: 0 });
         const verified = (result.webdav || []).filter((item) => item.verified).length + (result.r2 || []).filter((item) => item.verified).length;
-        const courseSummary = courseStats.total ? "课程文件：本次上传 " + courseStats.uploaded + " 个，跳过未变化 " + courseStats.skipped + " 个（共 " + courseStats.total + " 个）。" : "";
-        backupAdminStatus.textContent = result.complete ? "备份完成。" + (result.local ? "本地加密备份已校验，另有 " + verified + " 个远端副本通过读回校验。" : "") + courseSummary : "备份未完整完成，请联系维护者核对失败项。" + courseSummary;
+        const courseSummary = courseStats.total
+          ? "课程文件：本次上传 " + courseStats.uploaded + " 个，跳过未变化 " + courseStats.skipped + " 个（共 " + courseStats.total + " 个）。"
+            + (courseStats.failed ? "没传上去 " + courseStats.failed + " 个，下次自动备份时重试。" : "")
+            + (courseStats.deferred ? "还有 " + courseStats.deferred + " 个这次没轮到，下次接着传。" : "")
+            + (courseStats.abandoned ? courseStats.abandoned + " 个多次传不上去，已停止重试（文件变化后会重新尝试）。" : "")
+          : "";
+        // 服务器本地有没有留副本：按设置不留、且已有异地副本通过校验时不留；异地一个都没通过时仍会留在本地。
+        const localSummary = result.local
+          ? (result.local.retainedBecause
+            ? "异地副本都没有通过读回校验，这一份留在了服务器本地。"
+            : "本地加密备份已校验，另有 " + verified + " 个远端副本通过读回校验。")
+          : (result.localSkipped ? "已有 " + verified + " 个异地副本通过读回校验，按设置没有在服务器本地保留。" : "");
+        backupAdminStatus.textContent = (result.complete ? "备份完成。" : "备份未完整完成，请联系维护者核对失败项。") + localSummary + courseSummary;
       } catch (error) {
         backupAdminStatus.textContent = adminErrorMessage(error);
       }

@@ -191,7 +191,7 @@ export function backupPreflight({ env = process.env, platform = process.platform
   ]) check(id, () => readFile(configuredPath(env[field] || fallback), platform, { privateMode, content: false }));
 
   const selection = check('destination.selection', () => {
-    for (const key of ['r2DataBackup', 'webdavEnabled', 'includeCourseFiles']) {
+    for (const key of ['r2DataBackup', 'webdavEnabled', 'includeCourseFiles', 'keepLocalCopy']) {
       if (Object.hasOwn(settings, key) && typeof settings[key] !== 'boolean') refuse('SETTINGS_INVALID');
     }
     if (Object.hasOwn(settings, 'destinations') && (!Array.isArray(settings.destinations) || settings.destinations.some(item => !object(item)))) refuse('SETTINGS_INVALID');

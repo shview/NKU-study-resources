@@ -1,14 +1,18 @@
-import { SnapshotGate, captureRuntime, saveEncryptedBackup, verifiedUpload } from "./runtime-backup.mjs";
+import { ENCRYPTED_BACKUP_NAME, SnapshotGate, captureRuntime, encryptBackup, isPrivateAddress, writeEncryptedBackup, verifiedUpload, verifiedUploadStream,
+  openTransfer, transferTimeoutMs } from "./runtime-backup.mjs";
 import { AccountDeletionService } from "./account-deletion-service.mjs";
 import { initializeRuntimeDeletionLedger, openRuntimeDeletionLedger, readRuntimeDeletionBinding } from "./deletion-ledger.mjs";
 import { uploadPrivateR2Backup } from "./backup-r2.mjs";
+import { courseSyncDeadlines, scheduledBackupShouldRetry } from "./backup-schedule.mjs";
 import { createOpsAlerts } from "./ops-alerts.mjs";
 import { queryAuditMetadata, lawResultAuditMetadata, recordLawResponseAudit } from "./admin-audit.mjs";
 import { authorizationOf, requirePhoneVerifiedUser } from "./user-identity.mjs";
 import { createHash, createHmac, randomBytes } from "node:crypto";
+import dns from "node:dns";
 import { createServer } from "node:http";
+import net from "node:net";
 import { spawn } from "node:child_process";
-import { PassThrough } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import fs from "node:fs";
 import path from "node:path";
 import Busboy from "busboy";
@@ -578,7 +582,9 @@ function defaultBackupSettings() {
     autoEnabled: true,
     dailyTime: "03:20",
     r2DataBackup: true,
-    r2BackupPrefix: "backups/site-data",
+    // 站点数据备份默认在服务器本地留一份。关掉之后，只要有一个异地副本读回校验通过就不在本地保留；
+    // 一个都没有通过时仍然落盘，不会因为设置而丢掉唯一的副本。
+    keepLocalCopy: true,
     webdavEnabled: false,
     includeSiteData: true,
     includeServerConfig: true,
@@ -657,7 +663,6 @@ async function writeBackupSettingsUnlocked(input) {
     updated: today(),
   };
   next.dailyTime = /^\d{2}:\d{2}$/.test(String(next.dailyTime || "")) ? next.dailyTime : "03:20";
-  next.r2BackupPrefix = normalizeKey(next.r2BackupPrefix || "backups/site-data");
   next.destinations = (Array.isArray(input.destinations) ? input.destinations : current.destinations).map((dest) => {
     const id = cleanText(dest.id, 80) || `webdav-${randomBytes(4).toString("hex")}`;
     if (typeof dest.password === "string" && dest.password) {
@@ -854,19 +859,68 @@ async function testWebdavDestination(dest) {
   }
 }
 
-async function ensureWebdavDirs(dest, relativePath) {
+function refuseRedirect(code) { throw Object.assign(new Error(code), { code }); }
+
+// 主机名解析出来是不是公网地址：字面量直接判断，域名取系统解析到的地址。解析不了按不安全算。
+async function isPublicHost(hostname) {
+  const literal = hostname.replace(/^\[|\]$/g, "");
+  if (net.isIP(literal)) return !isPrivateAddress(literal);
+  try {
+    const found = await dns.promises.lookup(literal);
+    return !isPrivateAddress(found.address);
+  } catch {
+    return false;
+  }
+}
+
+// 读回时 WebDAV 服务端可能把下载 302 到另一台下载主机（123 云盘就是这样），所以读回不能一概拒绝跳转：
+// 最多跟随 3 次，不允许降到非 https（测试环境的 http 只许同协议），跳到别的源时不带口令，
+// 生产环境还不跟着去访问本机或内网地址（后台接口就在本机）。
+async function followWebdavRedirects(dest, relativePath, open) {
+  if (process.env.NODE_ENV === "production" && new URL(dest.url).protocol !== "https:") throw new Error("生产WebDAV备份必须使用HTTPS。");
+  const origin = new URL(dest.url).origin;
+  let url = webdavUrl(dest, relativePath);
+  for (let hop = 0; hop < 4; hop += 1) {
+    const target = new URL(url);
+    const response = await open(url, target.origin === origin ? webdavHeaders(dest) : {});
+    const location = typeof response.headers.get === "function" ? response.headers.get("location") : response.headers.location;
+    if (![301, 302, 303, 307, 308].includes(response.status ?? response.statusCode) || !location) return response;
+    if (response.body?.cancel) await response.body.cancel().catch(() => {});
+    response.destroy?.();
+    const next = new URL(location, url);
+    if (next.protocol !== target.protocol && next.protocol !== "https:") return refuseRedirect("BACKUP_REDIRECT_REFUSED");
+    if (process.env.NODE_ENV === "production" && !(await isPublicHost(next.hostname))) return refuseRedirect("BACKUP_REDIRECT_REFUSED");
+    url = next.href;
+  }
+  return refuseRedirect("BACKUP_REDIRECT_LIMIT");
+}
+
+// 小文件读回（正文整体取回）；大文件的读回用 webdavOpenFile，正文以流返回。
+const webdavResponse = (dest, relativePath, { timeoutMs = 30000 } = {}) =>
+  followWebdavRedirects(dest, relativePath, (url, headers) => fetch(url, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(timeoutMs), headers }));
+const webdavOpenFile = (dest, relativePath, { timeoutMs = 30000 } = {}) =>
+  followWebdavRedirects(dest, relativePath, (url, headers) => openTransfer(url, { headers, timeoutMs }));
+
+async function ensureWebdavDirs(dest, relativePath, ensured = new Set()) {
   const parts = normalizeKey(path.posix.dirname(relativePath)).split("/").filter(Boolean);
   let current = "";
   for (const part of parts) {
     current = current ? `${current}/${part}` : part;
+    // 一次课程文件同步里成千上万个对象共用少数几个目录，建过的不再重复请求。
+    if (ensured.has(current)) continue;
     const response = await webdavRequest(dest, "MKCOL", current);
     if (![200, 201, 204, 405, 409].includes(response.status)) {
       throw new Error(`WebDAV MKCOL failed for ${current}: ${response.status}`);
     }
+    ensured.add(current);
   }
 }
 
-async function createCompleteBackup({ includeServerConfig = true } = {}) {
+const localBackupDirectory = () => path.join(dataDir, "private-backups");
+
+// keepLocal 为假时只在内存里生成加密备份（文件名、字节、摘要），不往服务器本地写；
+// 调用方在异地副本验证之后再决定要不要落盘。
+async function createCompleteBackup({ includeServerConfig = true, keepLocal = true } = {}) {
   const password = readBackupSecrets().encryptionPassword;
   if (!password || password.length < 16) throw Object.assign(new Error("请先设置至少16位备份加密口令。"), { statusCode: 503 });
   return snapshotGate.capture(async () => {
@@ -881,52 +935,123 @@ async function createCompleteBackup({ includeServerConfig = true } = {}) {
     }
     const snapshot = captureRuntime({ db: accountsStore.db, dataDir, extraFiles, deletionLedger,
       requiredFiles: ["manifest.json", "about.json", "home.json", "participate.json", "links.json", "footer.json", "reviews.json", "feedback.json", "visit-stats.json", "editor-settings.json", "backup-settings.json"] });
-    return saveEncryptedBackup({ snapshot, password, directory: path.join(dataDir, "private-backups") });
+    const archive = encryptBackup(snapshot, password);
+    const saved = keepLocal ? writeEncryptedBackup({ ...archive, password, directory: localBackupDirectory() }) : null;
+    return { ...archive, file: saved?.file ?? null };
   });
+}
+
+// 不留本地副本时，因为异地一个都没验证通过才落盘的那几份，把文件名记在这个清单里；
+// 等哪一次异地副本验证通过了，只删清单里记下的、命名符合规则的那几个文件，不碰其它本地备份。
+const offlineRetainedPath = path.join(dataDir, "private-backups", ".offline-retained.json");
+
+function readOfflineRetained() {
+  try {
+    const data = JSON.parse(fs.readFileSync(offlineRetainedPath, "utf8"));
+    return Array.isArray(data?.files) ? data.files.filter((name) => typeof name === "string" && ENCRYPTED_BACKUP_NAME.test(name)) : [];
+  } catch { return []; }
+}
+
+async function retainOfflineLocally(archive, password) {
+  const saved = writeEncryptedBackup({ name: archive.name, bytes: archive.bytes, password, directory: localBackupDirectory() });
+  await jsonStore.write(offlineRetainedPath, { version: 1, files: [...new Set([...readOfflineRetained(), archive.name])] }, { mode: 0o600 });
+  return saved;
+}
+
+async function clearOfflineRetained() {
+  const names = readOfflineRetained();
+  for (const name of names) fs.rmSync(path.join(localBackupDirectory(), name), { force: true });
+  await jsonStore.write(offlineRetainedPath, { version: 1, files: [] }, { mode: 0o600 });
+  return names.length;
 }
 
 const courseFileSyncLedgerPath = path.join(dataDir, "course-file-sync.json");
 
+function ledgerDestinations(section) {
+  return section && typeof section === "object" && !Array.isArray(section) ? section : {};
+}
+
 function readCourseFileSyncLedger() {
   try {
     const data = JSON.parse(fs.readFileSync(courseFileSyncLedgerPath, "utf8"));
-    if (data && typeof data === "object" && Array.isArray(data.destinations) === false && typeof data.destinations === "object" && data.destinations) return data;
+    if (data && typeof data === "object" && Array.isArray(data.destinations) === false && typeof data.destinations === "object" && data.destinations) {
+      // failures 是后来加的一节（记每个对象连续失败了几次）；旧账本没有它，从空的开始。
+      return { ...data, failures: ledgerDestinations(data.failures) };
+    }
   } catch { /* missing or invalid ledger starts empty */ }
-  return { version: 1, updated: today(), destinations: {} };
+  return { version: 1, updated: today(), destinations: {}, failures: {} };
 }
 
+// 账本不是秘密，用普通的数据文件存储器写。口令文件的存储器只允许写口令文件所在的目录，
+// 口令文件不在数据目录里时（主站就是这样），用它写账本会被拒绝。
 async function writeCourseFileSyncLedger(ledger) {
-  await backupSecretStore.write(courseFileSyncLedgerPath, { ...ledger, updated: today() }, { mode: 0o600 });
+  await jsonStore.write(courseFileSyncLedgerPath, { ...ledger, updated: today() }, { mode: 0o600 });
 }
 
-// Incremental course-file sync: skip objects whose R2 size+etag already matches
-// the per-destination ledger, upload and read-back the rest, then persist.
-async function syncCourseFilesToWebdav(dest) {
+// 同一个对象连续失败这么多次之后就不再重试（文件变了会重新计数）：远端可能有单个文件大小之类的限制，
+// 不能让几个传不上去的文件每晚占满带宽、挡住排在后面的文件。
+const COURSE_SYNC_MAX_ATTEMPTS = 3;
+
+async function copyCourseObjectToWebdav(dest, object, { size, ensuredDirs }) {
+  const relative = `course-files/${object.Key}`;
+  const timeoutMs = transferTimeoutMs(size);
+  // 先建目录再取对象：目录建不成时不必打开对象存储的连接。
+  await ensureWebdavDirs(dest, relative, ensuredDirs);
+  const remote = await r2Client.send(new GetObjectCommand({ Bucket: r2Bucket, Key: object.Key }));
+  const source = typeof remote.Body?.pipe === "function" ? remote.Body : Readable.fromWeb(remote.Body.transformToWebStream());
+  return verifiedUploadStream({
+    source,
+    put: async (stream) => {
+      const response = await openTransfer(webdavUrl(dest, relative), { method: "PUT", headers: webdavHeaders(dest), byteLength: size, source: stream, timeoutMs });
+      response.resume();
+      await new Promise((resolve) => { response.once("end", resolve); response.once("close", resolve); response.once("error", resolve); });
+      if (response.statusCode < 200 || response.statusCode >= 300) throw new Error(`WebDAV PUT ${response.statusCode}`);
+    },
+    get: async () => {
+      const response = await webdavOpenFile(dest, relative, { timeoutMs });
+      if (response.statusCode !== 200) { response.destroy(); throw new Error(`WebDAV GET ${response.statusCode}`); }
+      return response;
+    },
+  });
+}
+
+// Incremental course-file sync: skip objects whose R2 size+etag already matches the
+// per-destination ledger, stream and read-back the rest one by one, and record each
+// success right away so an interrupted run resumes where it stopped.
+// 单个对象失败不影响其余对象；到 deadline 还没轮到的留到下一次。
+async function syncCourseFilesToWebdav(dest, { deadline = null } = {}) {
   if (!r2Client || !r2Bucket) throw new Error("Course object backup requested without source configuration");
   const ledger = readCourseFileSyncLedger();
-  const known = ledger.destinations[dest.id] && typeof ledger.destinations[dest.id] === "object" ? ledger.destinations[dest.id] : {};
+  const known = ledgerDestinations(ledgerDestinations(ledger.destinations)[dest.id]);
+  const earlier = ledgerDestinations(ledgerDestinations(ledger.failures)[dest.id]);
   const objects = (await listR2Objects(`${r2Prefix}/`)).filter(item => item.Key && !isOpenListPlaceholder(item.Key));
-  const stats = { total: objects.length, uploaded: 0, skipped: 0 };
-  const next = {};
+  const stats = { total: objects.length, uploaded: 0, skipped: 0, failed: 0, deferred: 0, abandoned: 0 };
+  const next = {}, failures = {};
+  const ensuredDirs = new Set();
+  const persist = async () => {
+    ledger.destinations[dest.id] = next;
+    ledger.failures[dest.id] = failures;
+    await writeCourseFileSyncLedger(ledger);
+  };
   for (const object of objects) {
-    const fingerprint = { size: object.Size ?? 0, etag: String(object.ETag || "").replace(/^"|"$/g, "") };
-    next[object.Key] = fingerprint;
-    const previous = known[object.Key];
-    if (previous && previous.size === fingerprint.size && previous.etag === fingerprint.etag) {
-      stats.skipped++;
-      continue;
+    const fingerprint = { size: Number(object.Size ?? 0), etag: String(object.ETag || "").replace(/^"|"$/g, "") };
+    const same = (record) => record && record.size === fingerprint.size && record.etag === fingerprint.etag;
+    if (same(known[object.Key])) { next[object.Key] = fingerprint; stats.skipped++; continue; }
+    if (same(earlier[object.Key]) && earlier[object.Key].attempts >= COURSE_SYNC_MAX_ATTEMPTS) {
+      failures[object.Key] = earlier[object.Key]; stats.abandoned++; continue;
     }
-    const remote = await r2Client.send(new GetObjectCommand({ Bucket: r2Bucket, Key: object.Key }));
-    const bytes = Buffer.from(await remote.Body.transformToByteArray());
-    const relative = `course-files/${object.Key}`;
-    await verifiedUpload(bytes, {
-      put: async value => { await ensureWebdavDirs(dest, relative); const result = await webdavRequest(dest, "PUT", relative, { body: value }); if (!result.ok) throw new Error("Course upload failed"); },
-      get: async () => { const result = await webdavRequest(dest, "GET", relative); if (!result.ok) throw new Error("Course readback failed"); return Buffer.from(await result.arrayBuffer()); },
-    });
-    stats.uploaded++;
+    if (deadline !== null && Date.now() >= deadline) { stats.deferred++; continue; }
+    try {
+      await copyCourseObjectToWebdav(dest, object, { size: fingerprint.size, ensuredDirs });
+      next[object.Key] = fingerprint;
+      stats.uploaded++;
+    } catch {
+      failures[object.Key] = { ...fingerprint, attempts: same(earlier[object.Key]) ? earlier[object.Key].attempts + 1 : 1 };
+      stats.failed++;
+    }
+    await persist();
   }
-  ledger.destinations[dest.id] = next;
-  await writeCourseFileSyncLedger(ledger);
+  await persist();
   return stats;
 }
 
@@ -951,61 +1076,103 @@ function normalizeBackupParts(parts, settings) {
 async function runBackupJob({ manual = false, parts = null } = {}) {
   if (backupRunning) return { ok: false, complete: false, code: "BACKUP_BUSY", error: "Backup is already running." };
   backupRunning = true;
-  const summary = { ok: false, complete: false, manual, startedAt: nowIso(), r2: [], webdav: [], errors: [], error: "" };
+  const summary = { ok: false, complete: false, manual, startedAt: nowIso(), local: null, r2: [], webdav: [], errors: [], error: "" };
+  // 站点数据备份已经生成、还没决定要不要在服务器本地保留的那一份（设置是“不留本地”时才会有）。
+  let pendingLocal = null;
+  // 这次的站点数据备份有没有至少一个异地副本通过了读回校验。
+  let runtimeOffsite = false;
+  let settings = null;
+  // 中途抛出的错误原文：接口对这类失败一直原样返回（例如“至少选择一项备份内容。”）。
+  let thrown = "";
   try {
-    const settings = readBackupSettings();
+    settings = readBackupSettings();
     const effectiveParts = normalizeBackupParts(parts, settings);
     summary.parts = effectiveParts;
-    let backup = null;
+    const destinations = (settings.destinations || []).filter(dest => dest.enabled !== false && dest.url);
+    if (settings.webdavEnabled && !destinations.length) summary.errors.push("WebDAV enabled without a destination");
     if (effectiveParts.siteData) {
-      backup = await createCompleteBackup({ includeServerConfig: effectiveParts.serverConfig });
-      summary.local = { filename: path.basename(backup.file), sha256: backup.sha256, verified: true };
-      const name = path.basename(backup.file);
+      const keepLocalCopy = settings.keepLocalCopy !== false;
+      const backup = await createCompleteBackup({ includeServerConfig: effectiveParts.serverConfig, keepLocal: keepLocalCopy });
+      if (keepLocalCopy) summary.local = { filename: backup.name, sha256: backup.sha256, verified: true };
+      else pendingLocal = backup;
       if (settings.r2DataBackup) {
-        summary.r2.push(await uploadPrivateR2Backup({ bytes: backup.bytes, filename: name }));
+        try {
+          summary.r2.push(await uploadPrivateR2Backup({ bytes: backup.bytes, filename: backup.name }));
+        } catch (error) {
+          // R2 没传上去不拦着后面的 WebDAV：多一个可用副本是一个。
+          summary.r2.push({ verified: false });
+          summary.errors.push(error.message);
+        }
       }
       if (settings.webdavEnabled) {
-        const destinations = (settings.destinations || []).filter(dest => dest.enabled !== false && dest.url);
-        if (!destinations.length) summary.errors.push("WebDAV enabled without a destination");
+        const relative = `runtime-backups/${backup.name}`;
+        // 时限按大小算：出口带宽很小的服务器上，固定 30 秒连一份日常备份都传不完。
+        const timeoutMs = transferTimeoutMs(backup.bytes.length);
         for (const dest of destinations) {
           const entry = { id: dest.id, verified: false };
           try {
-            const relative = `runtime-backups/${name}`;
             await verifiedUpload(backup.bytes, {
-              put: async bytes => { await ensureWebdavDirs(dest, relative); const result = await webdavRequest(dest, "PUT", relative, { body: bytes, signal: AbortSignal.timeout(30000) }); if (!result.ok) throw new Error(`WebDAV PUT ${result.status}`); },
-              get: async () => { const result = await webdavRequest(dest, "GET", relative, { signal: AbortSignal.timeout(30000) }); if (!result.ok) throw new Error(`WebDAV GET ${result.status}`); return Buffer.from(await result.arrayBuffer()); },
+              put: async bytes => { await ensureWebdavDirs(dest, relative); const result = await webdavRequest(dest, "PUT", relative, { body: bytes, signal: AbortSignal.timeout(timeoutMs) }); if (!result.ok) throw new Error(`WebDAV PUT ${result.status}`); },
+              get: async () => { const result = await webdavResponse(dest, relative, { timeoutMs }); if (result.status !== 200) { await result.body?.cancel().catch(() => {}); throw new Error(`WebDAV GET ${result.status}`); } return Buffer.from(await result.arrayBuffer()); },
             });
             entry.verified = true;
-            if (effectiveParts.courseFiles) entry.courseFiles = await syncCourseFilesToWebdav(dest);
           } catch { summary.errors.push(`WebDAV destination ${dest.id}: upload/readback failed`); }
           summary.webdav.push(entry);
         }
       }
-    } else if (effectiveParts.courseFiles && settings.webdavEnabled) {
-      const destinations = (settings.destinations || []).filter(dest => dest.enabled !== false && dest.url);
-      if (!destinations.length) summary.errors.push("WebDAV enabled without a destination");
-      for (const dest of destinations) {
-        const entry = { id: dest.id, verified: true, runtimeSkipped: true };
+      runtimeOffsite = summary.r2.some(item => item.verified === true) || summary.webdav.some(item => item.verified === true);
+    }
+    if (effectiveParts.courseFiles && settings.webdavEnabled && destinations.length) {
+      // 只同步课程文件时没有站点数据上传的结果，每个目的地先都算通过；同步本身抛错才标成未通过。
+      if (summary.webdav.length === 0) summary.webdav.push(...destinations.map(dest => ({ id: dest.id, verified: true, runtimeSkipped: true })));
+      const pending = summary.webdav.filter(entry => entry.verified);
+      const deadlines = courseSyncDeadlines(pending.length, { manual });
+      for (const [index, entry] of pending.entries()) {
         try {
-          entry.courseFiles = await syncCourseFilesToWebdav(dest);
-        } catch { entry.verified = false; summary.errors.push(`WebDAV destination ${dest.id}: course sync failed`); }
-        summary.webdav.push(entry);
+          entry.courseFiles = await syncCourseFilesToWebdav(destinations.find(dest => dest.id === entry.id), { deadline: deadlines[index] });
+        } catch {
+          if (entry.runtimeSkipped) entry.verified = false;
+          summary.errors.push(`WebDAV destination ${entry.id}: course sync failed`);
+        }
       }
     }
     summary.ok = summary.errors.length === 0;
     summary.complete = summary.ok;
-    if (!summary.ok) summary.error = "备份未完整完成；本地文件已保留，请核对远端上传和读回。";
-    summary.externalAssetsIncluded = false;
-    return summary;
   } catch (error) {
     if (error.code === "BACKUP_BUSY") summary.code = "BACKUP_BUSY";
     summary.errors.push(error.message);
-    summary.error = error.message;
-    return summary;
+    thrown = error.message;
   } finally {
-    summary.finishedAt = nowIso(); backupRunning = false;
-    if (summary.code !== "BACKUP_BUSY") reportBackupOutcome("job", !summary.complete);
+    backupRunning = false;
   }
+  // 服务器本地留不留这份站点数据备份：设置是“不留”，并且这次的异地副本已有读回校验通过的，才不落盘；
+  // 其它情况（设置是“留”、或者异地一个都没有通过、或者中途出错）都落盘。
+  if (pendingLocal && !runtimeOffsite) {
+    try {
+      const password = readBackupSecrets().encryptionPassword;
+      const saved = await retainOfflineLocally(pendingLocal, password);
+      summary.local = { filename: path.basename(saved.file), sha256: saved.sha256, verified: true, retainedBecause: "no off-site copy verified" };
+    } catch (error) {
+      summary.errors.push(error.message);
+    }
+  } else if (pendingLocal) {
+    summary.localSkipped = true;
+  }
+  // 不留本地时，先前因为异地失败才留下的那几份，这时一并从服务器删掉。
+  if (settings?.keepLocalCopy === false && runtimeOffsite) {
+    try {
+      summary.offlineRetainedRemoved = await clearOfflineRetained();
+    } catch (error) {
+      summary.errors.push(error.message);
+    }
+  }
+  summary.ok = summary.errors.length === 0;
+  summary.complete = summary.ok;
+  if (!summary.ok) summary.error = thrown || `备份未完整完成（${summary.errors.join("；")}），请核对远端上传和读回。`;
+  summary.externalAssetsIncluded = false;
+  summary.finishedAt = nowIso();
+  reportBackupOutcome("job", !summary.complete);
+  return summary;
 }
 
 function currentShanghaiTime() {
@@ -1060,20 +1227,32 @@ function startDigestScheduler() {
   }, 5 * 60 * 1000).unref();
 }
 
+let scheduledBackupFailure = null;
+
 function startBackupScheduler() {
   setInterval(async () => {
+    const now = currentShanghaiTime();
     try {
       const settings = readBackupSettings();
       if (!settings.autoEnabled || Date.now() < nextBackupRetryAt) return;
-      const now = currentShanghaiTime();
       if (now.date === lastAutoBackupDate) return;
       if (now.time < settings.dailyTime) return;
+      // 今天已经失败过、又过了重试窗口：不再重试，等第二天的计划时间（告警状态保持为故障）。
+      if (scheduledBackupFailure?.date === now.date && !scheduledBackupShouldRetry({ firstFailure: scheduledBackupFailure.at })) {
+        lastAutoBackupDate = now.date;
+        nextBackupRetryAt = 0;
+        console.error("Scheduled backup incomplete; retry window closed, next attempt tomorrow");
+        return;
+      }
       const result = await runBackupJob({ manual: false });
       if (result.code === "BACKUP_BUSY") return;
       if (!result.ok) throw new Error("Backup incomplete; inspect local backup and destination status");
       lastAutoBackupDate = now.date;
       nextBackupRetryAt = 0;
+      scheduledBackupFailure = null;
     } catch (error) {
+      // 没完成就一小时后重试，但只在重试窗口内：主站服务器的出口带宽很小，不在白天反复重传。
+      if (scheduledBackupFailure?.date !== now.date) scheduledBackupFailure = { date: now.date, at: Date.now() };
       nextBackupRetryAt = Date.now() + 60 * 60 * 1000;
       reportBackupOutcome("job", true);
       console.error(`Scheduled backup failed; retry in one hour: ${error.message}`);
@@ -2928,14 +3107,15 @@ const server = createServer(async (req, res) => {
       if (scope === "all") {
         let backup;
         try {
-          backup = await createCompleteBackup();
+          // 与备份任务用同一个设置：不留本地副本时，下载整体备份也不在服务器上留文件。
+          backup = await createCompleteBackup({ keepLocal: readBackupSettings().keepLocalCopy !== false });
           reportBackupOutcome("download", false);
         } catch (error) {
           if (error.code !== "BACKUP_BUSY") reportBackupOutcome("download", true);
           throw error;
         }
         req.__audit.summary = { scope: "all", complete: true, sha256: backup.sha256 };
-        res.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": `attachment; filename="${path.basename(backup.file)}"`, "cache-control": "no-store" });
+        res.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": `attachment; filename="${backup.name}"`, "cache-control": "no-store" });
         res.end(backup.bytes);
         return;
       }
